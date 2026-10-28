@@ -40,7 +40,9 @@ pub fn build(n_cases: usize, items_per_case: usize, shared_resource: bool) -> OC
             relationships: vec![],
         });
 
-        let item_ids: Vec<String> = (0..items_per_case).map(|i| format!("item-{c}-{i}")).collect();
+        let item_ids: Vec<String> = (0..items_per_case)
+            .map(|i| format!("item-{c}-{i}"))
+            .collect();
         for item_id in &item_ids {
             objects.push(OCELObject {
                 id: item_id.clone(),
@@ -85,14 +87,32 @@ pub fn build(n_cases: usize, items_per_case: usize, shared_resource: bool) -> OC
 
     OCEL {
         event_types: vec![
-            OCELType { name: "place order".to_string(), attributes: vec![] },
-            OCELType { name: "pick item".to_string(), attributes: vec![] },
-            OCELType { name: "ship order".to_string(), attributes: vec![] },
+            OCELType {
+                name: "place order".to_string(),
+                attributes: vec![],
+            },
+            OCELType {
+                name: "pick item".to_string(),
+                attributes: vec![],
+            },
+            OCELType {
+                name: "ship order".to_string(),
+                attributes: vec![],
+            },
         ],
         object_types: vec![
-            OCELType { name: "order".to_string(), attributes: vec![] },
-            OCELType { name: "item".to_string(), attributes: vec![] },
-            OCELType { name: "employee".to_string(), attributes: vec![] },
+            OCELType {
+                name: "order".to_string(),
+                attributes: vec![],
+            },
+            OCELType {
+                name: "item".to_string(),
+                attributes: vec![],
+            },
+            OCELType {
+                name: "employee".to_string(),
+                attributes: vec![],
+            },
         ],
         events,
         objects,

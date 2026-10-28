@@ -63,15 +63,21 @@ fn synthetic_disjoint_benches(c: &mut Criterion) {
         let locel = SlimLinkedOCEL::from_ocel(support::build(n_cases, 3, false));
         let execs = extract_by_connected_components(&locel);
 
-        group.bench_with_input(BenchmarkId::new("connected_components", n_cases), &locel, |b, locel| {
-            b.iter(|| extract_by_connected_components(locel))
-        });
-        group.bench_with_input(BenchmarkId::new("leading_type", n_cases), &locel, |b, locel| {
-            b.iter(|| extract_by_leading_type(locel, "order"))
-        });
-        group.bench_with_input(BenchmarkId::new("compute_variants", n_cases), &(&locel, &execs), |b, (locel, execs)| {
-            b.iter(|| compute_variants(execs, locel))
-        });
+        group.bench_with_input(
+            BenchmarkId::new("connected_components", n_cases),
+            &locel,
+            |b, locel| b.iter(|| extract_by_connected_components(locel)),
+        );
+        group.bench_with_input(
+            BenchmarkId::new("leading_type", n_cases),
+            &locel,
+            |b, locel| b.iter(|| extract_by_leading_type(locel, "order")),
+        );
+        group.bench_with_input(
+            BenchmarkId::new("compute_variants", n_cases),
+            &(&locel, &execs),
+            |b, (locel, execs)| b.iter(|| compute_variants(execs, locel)),
+        );
     }
     group.finish();
 }
@@ -85,12 +91,16 @@ fn synthetic_shared_resource_benches(c: &mut Criterion) {
     for n_cases in [50usize, 200, 800] {
         let locel = SlimLinkedOCEL::from_ocel(support::build(n_cases, 3, true));
 
-        group.bench_with_input(BenchmarkId::new("connected_components", n_cases), &locel, |b, locel| {
-            b.iter(|| extract_by_connected_components(locel))
-        });
-        group.bench_with_input(BenchmarkId::new("leading_type", n_cases), &locel, |b, locel| {
-            b.iter(|| extract_by_leading_type(locel, "order"))
-        });
+        group.bench_with_input(
+            BenchmarkId::new("connected_components", n_cases),
+            &locel,
+            |b, locel| b.iter(|| extract_by_connected_components(locel)),
+        );
+        group.bench_with_input(
+            BenchmarkId::new("leading_type", n_cases),
+            &locel,
+            |b, locel| b.iter(|| extract_by_leading_type(locel, "order")),
+        );
     }
     group.finish();
 }
