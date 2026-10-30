@@ -5,15 +5,16 @@
 //! One execution per object of the start type: a level-wise BFS over the log
 //! graph that adds objects whose type diverges on the reaching event's activity
 //! as leaves, without expanding them. Also the paper's quality measures, used
-//! to pick the best start type.
+//! to pick the best start type, and connected components of the pruned graph.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use process_mining::core::event_data::object_centric::linked_ocel::{
     LinkedOCELAccess,
     slim_linked_ocel::{EventIndex, ObjectIndex, SlimLinkedOCEL},
 };
 
+use super::connected_components::UnionFind;
 use crate::execution::ProcessExecution;
 
 /// The objects of each event, sorted and deduplicated, indexed by event. These are the E2O edges
@@ -151,6 +152,50 @@ pub fn extract_by_divergence(locel: &SlimLinkedOCEL, start_type: &str) -> Vec<Pr
         .collect()
 }
 
+/// Extract one process execution per connected component of the log graph without the E2O edges
+/// whose object type diverges on the event's activity. Not part of van Detten et al.
+///
+/// The objects of pruned edges are added to their event's execution as leaves: they are part of
+/// it, but their other events are not. Components without events, and events without objects,
+/// are dropped.
+pub fn extract_by_pruned_components(locel: &SlimLinkedOCEL) -> Vec<ProcessExecution> {
+    let div = DivergingTypes::compute(locel);
+    // Union-find over objects and events, events after objects
+    let n_obs = locel.get_num_obs();
+    let ob_node = |ob: ObjectIndex| ob.into_inner() as usize;
+    let ev_node = |ev: EventIndex| n_obs + ev.into_inner() as usize;
+    let mut uf = UnionFind::new(n_obs + locel.get_num_evs());
+    for ev in locel.get_all_evs() {
+        let activity = ev.get_ev(locel).event_type;
+        for (_, &ob) in locel.get_e2o(ev) {
+            if !div.contains(activity, ob.get_ob(locel).object_type) {
+                uf.union(ev_node(ev), ob_node(ob));
+            }
+        }
+    }
+
+    // All objects of a component's events join it: those linked by a kept edge are its members
+    // anyway, the others are leaves
+    let mut executions: Vec<ProcessExecution> = Vec::new();
+    let mut execution_of_root: HashMap<usize, usize> = HashMap::new();
+    for ev in locel.get_all_evs() {
+        if locel.get_e2o(ev).next().is_none() {
+            continue;
+        }
+        let root = uf.find(ev_node(ev));
+        let i = *execution_of_root.entry(root).or_insert_with(|| {
+            executions.push(ProcessExecution {
+                objects: HashSet::new(),
+                events: HashSet::new(),
+            });
+            executions.len() - 1
+        });
+        executions[i].events.insert(ev);
+        executions[i].objects.extend(locel.get_e2o(ev).map(|(_, &ob)| ob));
+    }
+    executions
+}
+
 /// Run [`extract_by_divergence`] for every object type and return the start type whose
 /// executions have the highest total [`quality`], with that quality and those executions, as van
 /// Detten et al. propose. Ties go to the first type; `None` if the log has no object types.
@@ -243,8 +288,6 @@ pub fn quality(executions: &[ProcessExecution], locel: &SlimLinkedOCEL) -> Quali
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use process_mining::core::chrono;
 
     use super::*;
@@ -256,6 +299,26 @@ mod tests {
     fn assert_close(actual: f64, expected: f64, what: &str) {
         // Inclusive, so values like 0.375 match the paper's 0.38
         assert!((actual - expected).abs() <= 0.005 + 1e-9, "{what}: {actual} != {expected}");
+    }
+
+    /// Assert that the execution containing `obs[0]` has exactly the objects `obs` and the events
+    /// `ev:i` for `i` in `evs`.
+    fn assert_case(
+        locel: &SlimLinkedOCEL,
+        execs: &[ProcessExecution],
+        obs: &[&str],
+        evs: &[usize],
+    ) {
+        let first = locel.get_ob_by_id(obs[0]).unwrap();
+        let exec = execs.iter().find(|ex| ex.objects.contains(&first)).unwrap();
+        let expected_obs: HashSet<ObjectIndex> =
+            obs.iter().map(|id| locel.get_ob_by_id(id).unwrap()).collect();
+        let expected_evs: HashSet<EventIndex> = evs
+            .iter()
+            .map(|i| locel.get_ev_by_id(format!("ev:{i}")).unwrap())
+            .collect();
+        assert_eq!(exec.objects, expected_obs, "objects of {}", obs[0]);
+        assert_eq!(exec.events, expected_evs, "events of {}", obs[0]);
     }
 
     #[test]
@@ -323,16 +386,7 @@ mod tests {
             ),
         ];
         for (obs, evs) in cases {
-            let app = locel.get_ob_by_id(obs[0]).unwrap();
-            let exec = execs.iter().find(|ex| ex.objects.contains(&app)).unwrap();
-            let expected_obs: HashSet<ObjectIndex> =
-                obs.iter().map(|id| locel.get_ob_by_id(id).unwrap()).collect();
-            let expected_evs: HashSet<EventIndex> = evs
-                .iter()
-                .map(|i| locel.get_ev_by_id(format!("ev:{i}")).unwrap())
-                .collect();
-            assert_eq!(exec.objects, expected_obs, "objects of {}", obs[0]);
-            assert_eq!(exec.events, expected_evs, "events of {}", obs[0]);
+            assert_case(&locel, &execs, &obs, &evs);
         }
     }
 
@@ -368,6 +422,49 @@ mod tests {
     fn divergence_no_such_type() {
         let execs = extract_by_divergence(&loan_log(), "nonexistent");
         assert!(execs.is_empty());
+    }
+
+    #[test]
+    fn pruned_components_loan_log() {
+        // Kept edges: submit, check, deny and grant to applications, grant to loans and pay to
+        // payments. Pay to loans is pruned, so payments are split from their loan, which joins
+        // as a leaf, like the system and employees.
+        let locel = loan_log();
+        let execs = extract_by_pruned_components(&locel);
+        assert_eq!(execs.len(), 8);
+
+        let cases: [(&[&str], &[usize]); 8] = [
+            (&["application:a1", "system:s1", "employee:e1"], &[1, 2, 4]),
+            (&["application:a2", "loan:l1", "system:s1", "employee:e1"], &[3, 6, 7]),
+            (&["application:a3", "system:s1", "employee:e1"], &[5, 8, 10]),
+            (&["application:a4", "loan:l2", "system:s1", "employee:e1"], &[11, 13, 14]),
+            (&["payment:p1", "loan:l1", "employee:e1", "employee:e2"], &[9]),
+            (&["payment:p2", "loan:l1", "employee:e1", "employee:e2"], &[12]),
+            (&["payment:p3", "loan:l2", "employee:e1", "employee:e3"], &[15]),
+            (&["payment:p4", "loan:l2", "employee:e1", "employee:e3"], &[16]),
+        ];
+        for (obs, evs) in cases {
+            assert_case(&locel, &execs, obs, evs);
+        }
+    }
+
+    #[test]
+    fn pruned_components_event_with_all_edges_pruned() {
+        // x diverges on p (x1's p-events differ) and so does y (y1's), so every edge is pruned
+        // and each event is a case of its own, with its objects as leaves
+        let locel: SlimLinkedOCEL = process_mining::ocel![
+            events:
+            ("p", ["x:x1", "y:y1"]),
+            ("p", ["x:x1", "y:y2"]),
+            ("p", ["x:x2", "y:y1"]),
+            o2o:
+        ]
+        .into();
+        let execs = extract_by_pruned_components(&locel);
+        assert_eq!(execs.len(), 3);
+        for ex in &execs {
+            assert_eq!((ex.objects.len(), ex.events.len()), (2, 1));
+        }
     }
 
     #[test]
@@ -412,6 +509,19 @@ mod tests {
         assert_eq!(q.e2o, 1.0);
         assert_close(q.simplicity, 0.7, "simplicity");
         assert_close(q.total, 0.807, "total");
+    }
+
+    #[test]
+    fn quality_pruned_components() {
+        // Every event and edge occurs in exactly one case; only the applications and payments
+        // occur in exactly one. The 8 cases have 46 nodes together; the log has 30.
+        let locel = loan_log();
+        let q = quality(&extract_by_pruned_components(&locel), &locel);
+        assert_eq!(q.objects, 8.0 / 14.0);
+        assert_eq!(q.events, 1.0);
+        assert_eq!(q.e2o, 1.0);
+        assert_close(q.simplicity, 1.0 - 46.0 / 8.0 / 30.0, "simplicity");
+        assert_close(q.total, 0.832, "total");
     }
 
     #[test]

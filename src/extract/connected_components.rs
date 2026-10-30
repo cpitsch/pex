@@ -16,20 +16,20 @@ use crate::execution::ProcessExecution;
 // Used to find connected components in one pass through the data: Initially,
 // each object is in its own component. Then, whenever we see two co-occurring
 // objects we merge their groups.
-struct UnionFind {
+pub(crate) struct UnionFind {
     parent: Vec<usize>,
     rank: Vec<usize>,
 }
 
 impl UnionFind {
-    fn new(n: usize) -> Self {
+    pub(crate) fn new(n: usize) -> Self {
         Self {
             parent: (0..n).collect(),
             rank: vec![0; n],
         }
     }
 
-    fn find(&mut self, mut x: usize) -> usize {
+    pub(crate) fn find(&mut self, mut x: usize) -> usize {
         // Find root
         let mut root = x;
         while self.parent[root] != root {
@@ -44,7 +44,7 @@ impl UnionFind {
         root
     }
 
-    fn union(&mut self, x: usize, y: usize) {
+    pub(crate) fn union(&mut self, x: usize, y: usize) {
         let rx = self.find(x);
         let ry = self.find(y);
         if rx == ry {
