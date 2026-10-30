@@ -32,54 +32,89 @@ pub struct Variant {
     pub executions: Vec<usize>,
 }
 
-fn to_execution_graph(
-    pe: &ProcessExecution,
-    locel: &SlimLinkedOCEL,
+/// Builds execution graphs, reusing buffers indexed by `into_inner()` across executions.
+/// Only the entries of the current execution are set, and they are reset afterwards.
+struct GraphBuilder {
     n_ob_types: usize,
-) -> DiGraph<EventLabel, Vec<usize>> {
-    let mut graph: DiGraph<EventLabel, Vec<usize>> = DiGraph::new();
+    in_objects: Vec<bool>,
+    node_of_ev: Vec<Option<NodeIndex>>,
+    ob_evs: Vec<(EventIndex, NodeIndex)>,
+    edges: Vec<(NodeIndex, NodeIndex, usize)>,
+}
 
-    // Build one node per event
-    let mut ev_nodes: HashMap<EventIndex, NodeIndex> = HashMap::with_capacity(pe.events.len());
-    for &ev in &pe.events {
-        let mut ob_type_counts = vec![0usize; n_ob_types];
-        for (_, ob) in locel.get_e2o(ev) {
-            if pe.objects.contains(ob) {
-                ob_type_counts[ob.get_ob(locel).object_type] += 1;
+impl GraphBuilder {
+    fn new(locel: &SlimLinkedOCEL) -> Self {
+        GraphBuilder {
+            n_ob_types: locel.get_ob_types().count(),
+            in_objects: vec![false; locel.get_num_obs()],
+            node_of_ev: vec![None; locel.get_num_evs()],
+            ob_evs: Vec::new(),
+            edges: Vec::new(),
+        }
+    }
+
+    fn build(
+        &mut self,
+        pe: &ProcessExecution,
+        locel: &SlimLinkedOCEL,
+    ) -> DiGraph<EventLabel, Vec<usize>> {
+        let mut graph: DiGraph<EventLabel, Vec<usize>> = DiGraph::new();
+        for &ob in &pe.objects {
+            self.in_objects[ob.into_inner() as usize] = true;
+        }
+
+        // Build one node per event
+        for &ev in &pe.events {
+            let mut ob_type_counts = vec![0usize; self.n_ob_types];
+            for (_, ob) in locel.get_e2o(ev) {
+                if self.in_objects[ob.into_inner() as usize] {
+                    ob_type_counts[ob.get_ob(locel).object_type] += 1;
+                }
+            }
+            let node = graph.add_node(EventLabel {
+                activity: ev.get_ev(locel).event_type,
+                ob_type_counts,
+            });
+            self.node_of_ev[ev.into_inner() as usize] = Some(node);
+        }
+
+        // Build edges: for each object, connect only *consecutive* events in that
+        // object's timeline (the paper's directly-follows relation, Definition 2),
+        // not every pair. `get_e2o_rev` makes no ordering guarantee, so sort by
+        // (timestamp, event) explicitly before pairing up neighbors.
+        self.edges.clear();
+        for &ob in &pe.objects {
+            let ob_type = ob.get_ob(locel).object_type;
+            self.ob_evs.clear();
+            self.ob_evs.extend(
+                locel
+                    .get_e2o_rev(ob)
+                    .filter_map(|(_, &ev)| Some((ev, self.node_of_ev[ev.into_inner() as usize]?))),
+            );
+            self.ob_evs.sort_by_key(|&(ev, _)| (locel.get_ev_time(ev), ev));
+            for pair in self.ob_evs.windows(2) {
+                self.edges.push((pair[0].1, pair[1].1, ob_type));
             }
         }
-        let node = graph.add_node(EventLabel {
-            activity: ev.get_ev(locel).event_type,
-            ob_type_counts,
-        });
-        ev_nodes.insert(ev, node);
-    }
 
-    // Build edges: for each object, connect only *consecutive* events in that
-    // object's timeline (the paper's directly-follows relation, Definition 2),
-    // not every pair. `get_e2o_rev` makes no ordering guarantee, so sort by
-    // (timestamp, event) explicitly before pairing up neighbors.
-    let mut edge_map: HashMap<(EventIndex, EventIndex), Vec<usize>> = HashMap::new();
-    for &ob in &pe.objects {
-        let ob_type = ob.get_ob(locel).object_type;
-        let mut evs: Vec<EventIndex> = locel
-            .get_e2o_rev(ob)
-            .map(|(_, &ev)| ev)
-            .filter(|ev| pe.events.contains(ev))
-            .collect();
-        evs.sort_by_key(|&ev| (locel.get_ev_time(ev), ev));
-        for pair in evs.windows(2) {
-            edge_map
-                .entry((pair[0], pair[1]))
-                .or_insert_with(|| vec![0; n_ob_types])[ob_type] += 1;
+        // Objects sharing a consecutive pair of events share one edge
+        self.edges.sort_unstable();
+        for run in self.edges.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+            let mut label = vec![0; self.n_ob_types];
+            for &(_, _, ob_type) in run {
+                label[ob_type] += 1;
+            }
+            graph.add_edge(run[0].0, run[0].1, label);
         }
-    }
 
-    for ((ea, eb), label) in edge_map {
-        graph.add_edge(ev_nodes[&ea], ev_nodes[&eb], label);
+        for &ob in &pe.objects {
+            self.in_objects[ob.into_inner() as usize] = false;
+        }
+        for &ev in &pe.events {
+            self.node_of_ev[ev.into_inner() as usize] = None;
+        }
+        graph
     }
-
-    graph
 }
 
 /// Isomorphism invariant: node and edge counts plus order-independent hashes of the node and
@@ -111,13 +146,12 @@ fn fingerprint(graph: &DiGraph<EventLabel, Vec<usize>>) -> (usize, usize, u64, u
 ///
 /// Returns one `Variant` per distinct class, in order of first occurrence.
 pub fn compute_variants(executions: &[ProcessExecution], locel: &SlimLinkedOCEL) -> Vec<Variant> {
-    let n_ob_types = locel.get_ob_types().count();
-
+    let mut builder = GraphBuilder::new(locel);
     let mut variants: Vec<Variant> = Vec::new();
     let mut variants_by_fingerprint: HashMap<_, Vec<usize>> = HashMap::new();
 
     for (i, pe) in executions.iter().enumerate() {
-        let g = to_execution_graph(pe, locel, n_ob_types);
+        let g = builder.build(pe, locel);
         let candidates = variants_by_fingerprint.entry(fingerprint(&g)).or_default();
         let matched = candidates.iter().copied().find(|&j| {
             is_isomorphic_matching(&variants[j].graph, &g, |a, b| a == b, |a, b| a == b)
@@ -237,10 +271,10 @@ mod tests {
         .into();
         let execs = extract_by_connected_components(&locel);
         assert_eq!(execs.len(), 2);
-        let n_ob_types = locel.get_ob_types().count();
+        let mut builder = GraphBuilder::new(&locel);
         assert_eq!(
-            fingerprint(&to_execution_graph(&execs[0], &locel, n_ob_types)),
-            fingerprint(&to_execution_graph(&execs[1], &locel, n_ob_types)),
+            fingerprint(&builder.build(&execs[0], &locel)),
+            fingerprint(&builder.build(&execs[1], &locel)),
         );
         assert_eq!(compute_variants(&execs, &locel).len(), 2);
     }
