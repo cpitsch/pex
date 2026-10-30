@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use petgraph::algo::is_isomorphic_matching;
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -14,7 +15,7 @@ use crate::execution::ProcessExecution;
 /// `activity` is the event's event type index in the [`SlimLinkedOCEL`].
 /// `ob_type_counts[i]` is the count of objects of the object type with index `i`
 /// participating in that event (restricted to the execution's object set).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EventLabel {
     pub activity: usize,
     pub ob_type_counts: Vec<usize>,
@@ -81,6 +82,27 @@ fn to_execution_graph(
     graph
 }
 
+/// Isomorphism invariant: node and edge counts plus order-independent hashes of the node and
+/// edge labels. Isomorphic graphs always share it, so only graphs with equal fingerprints need
+/// the full isomorphism check.
+fn fingerprint(graph: &DiGraph<EventLabel, Vec<usize>>) -> (usize, usize, u64, u64) {
+    fn hash_sum<'a, T: Hash + 'a>(labels: impl Iterator<Item = &'a T>) -> u64 {
+        labels
+            .map(|label| {
+                let mut hasher = DefaultHasher::new();
+                label.hash(&mut hasher);
+                hasher.finish()
+            })
+            .fold(0, u64::wrapping_add)
+    }
+    (
+        graph.node_count(),
+        graph.edge_count(),
+        hash_sum(graph.node_weights()),
+        hash_sum(graph.edge_weights()),
+    )
+}
+
 /// Group process executions into variant classes.
 ///
 /// Two executions belong to the same variant iff their projected execution graphs
@@ -92,18 +114,23 @@ pub fn compute_variants(executions: &[ProcessExecution], locel: &SlimLinkedOCEL)
     let n_ob_types = locel.get_ob_types().count();
 
     let mut variants: Vec<Variant> = Vec::new();
+    let mut variants_by_fingerprint: HashMap<_, Vec<usize>> = HashMap::new();
 
     for (i, pe) in executions.iter().enumerate() {
         let g = to_execution_graph(pe, locel, n_ob_types);
-        let matched = variants.iter().position(|v| {
-            is_isomorphic_matching(&v.graph, &g, |a, b| a == b, |a, b| a == b)
+        let candidates = variants_by_fingerprint.entry(fingerprint(&g)).or_default();
+        let matched = candidates.iter().copied().find(|&j| {
+            is_isomorphic_matching(&variants[j].graph, &g, |a, b| a == b, |a, b| a == b)
         });
         match matched {
             Some(j) => variants[j].executions.push(i),
-            None => variants.push(Variant {
-                graph: g,
-                executions: vec![i],
-            }),
+            None => {
+                candidates.push(variants.len());
+                variants.push(Variant {
+                    graph: g,
+                    executions: vec![i],
+                });
+            }
         }
     }
 
@@ -187,6 +214,35 @@ mod tests {
             2,
             "should connect only consecutive events, not every pair"
         );
+    }
+
+    #[test]
+    fn same_fingerprint_different_variants() {
+        // Same label multisets (A–D with one item, E with two, every edge one item), but the
+        // item paths differ: A→B→E, C→D→E versus A→D→E, C→B→E
+        let locel: SlimLinkedOCEL = process_mining::ocel![
+            events:
+            ("A", ["item:x1"]),
+            ("B", ["item:x1"]),
+            ("C", ["item:x2"]),
+            ("D", ["item:x2"]),
+            ("E", ["item:x1", "item:x2"]),
+            ("A", ["item:x3"]),
+            ("D", ["item:x3"]),
+            ("C", ["item:x4"]),
+            ("B", ["item:x4"]),
+            ("E", ["item:x3", "item:x4"]),
+            o2o:
+        ]
+        .into();
+        let execs = extract_by_connected_components(&locel);
+        assert_eq!(execs.len(), 2);
+        let n_ob_types = locel.get_ob_types().count();
+        assert_eq!(
+            fingerprint(&to_execution_graph(&execs[0], &locel, n_ob_types)),
+            fingerprint(&to_execution_graph(&execs[1], &locel, n_ob_types)),
+        );
+        assert_eq!(compute_variants(&execs, &locel).len(), 2);
     }
 
     /// Reproduce the example from Figure 3 of Adams et al., "Defining Cases and
