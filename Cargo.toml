@@ -4,11 +4,19 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+clap = { version = "4.6.7", features = ["derive"], optional = true }
 petgraph = "0.8.3"
 process_mining = "0.6.0"
 
 [dev-dependencies]
 criterion = { version = "0.8.2", features = ["html_reports"] }
+
+[features]
+cli = ["dep:clap"]
+
+[[bin]]
+name = "pex"
+required-features = ["cli"]
 
 [[bench]]
 name = "pex_benches"

@@ -1,5 +1,6 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use clap::{Parser, Subcommand, ValueEnum};
 use process_mining::core::event_data::object_centric::linked_ocel::{
     LinkedOCELAccess, slim_linked_ocel::SlimLinkedOCEL,
 };
@@ -7,23 +8,62 @@ use process_mining::core::io::Importable;
 
 use pex::{
     Quality, compute_variants, extract_by_connected_components, extract_by_divergence,
-    extract_by_divergence_best, extract_by_flattening, extract_by_leading_type, quality,
+    extract_by_divergence_best, extract_by_flattening, extract_by_leading_type,
+    extract_by_pruned_components, quality,
 };
 
-const USAGE: &str = "\
-Usage: pex <path> [<notion>] [--no-variants]
+/// Extract process executions from an OCEL log, print their quality and group them into variants
+#[derive(Parser)]
+struct Args {
+    /// Path to an OCEL file (.xml, .json, .ocel.json, optionally .gz)
+    path: String,
+    /// Case notion, connected components if omitted
+    #[command(subcommand)]
+    notion: Option<Notion>,
+    /// Skip the variant computation
+    #[arg(long, global = true)]
+    no_variants: bool,
+}
 
-  <path>     Path to an OCEL file (.xml, .json, .ocel.json, optionally .gz)
-  <notion>   cc                   connected components (default)
-             leading <type>       leading type
-             flattening <type>    one case per object of <type>
-             divergence [<type>]  van Detten's advanced notion; without <type>,
-                                  the start type with the best quality
-  --no-variants  skip the variant computation";
+#[derive(Subcommand)]
+enum Notion {
+    /// Connected components
+    Cc,
+    /// Leading type: one case per object of the type
+    Leading { object_type: String },
+    /// Flattening: one case per object of the type, without other objects
+    Flattening { object_type: String },
+    /// van Detten's advanced notion; without a type, the start type with the best quality
+    Divergence { start_type: Option<String> },
+    /// Connected components after pruning E2O edges whose object type diverges on the activity
+    Pruned,
+    /// Run every case notion for every object type and compare their quality, without variants
+    Compare {
+        /// Case notion to leave out; can be repeated
+        #[arg(long, value_enum)]
+        skip: Vec<NotionKind>,
+    },
+}
 
-fn usage() -> ! {
-    eprintln!("{USAGE}");
-    std::process::exit(1);
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+enum NotionKind {
+    Cc,
+    Leading,
+    Flattening,
+    Divergence,
+    Pruned,
+}
+
+impl NotionKind {
+    fn name(self) -> &'static str {
+        match self {
+            NotionKind::Cc => "cc",
+            NotionKind::Leading => "leading",
+            NotionKind::Flattening => "flattening",
+            NotionKind::Divergence => "divergence",
+            NotionKind::Pruned => "pruned",
+        }
+    }
 }
 
 fn print_quality(q: &Quality) {
@@ -33,23 +73,93 @@ fn print_quality(q: &Quality) {
     );
 }
 
-fn main() {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let no_variants = args.iter().any(|a| a == "--no-variants");
-    args.retain(|a| a != "--no-variants");
-    let (path, notion) = match args.split_first() {
-        Some((path, notion)) => (path, notion),
-        None => usage(),
-    };
-    let valid = match notion {
-        [] => true,
-        [n] => n == "cc" || n == "divergence",
-        [n, _] => ["leading", "flattening", "divergence"].contains(&n.as_str()),
-        _ => false,
-    };
-    if !valid {
-        usage();
+struct Row<'a> {
+    notion: NotionKind,
+    ob_type: Option<&'a str>,
+    n_executions: usize,
+    quality: Quality,
+    time: Duration,
+}
+
+fn print_header() {
+    println!(
+        "{:<11} {:<12} {:>10} {:>11} {:>7} {:>7} {:>7} {:>10} {:>7} {:>10}",
+        "notion", "type", "executions", "correctness", "objects", "events", "e2o", "simplicity",
+        "total", "time"
+    );
+}
+
+fn print_row(row: &Row) {
+    let q = &row.quality;
+    println!(
+        "{:<11} {:<12} {:>10} {:>11.3} {:>7.3} {:>7.3} {:>7.3} {:>10.3} {:>7.3} {:>10}",
+        row.notion.name(),
+        row.ob_type.unwrap_or("-"),
+        row.n_executions,
+        q.correctness,
+        q.objects,
+        q.events,
+        q.e2o,
+        q.simplicity,
+        q.total,
+        format!("{:.2?}", row.time)
+    );
+}
+
+/// Run every notion not in `skip` for every object type (cc and pruned once), printing each
+/// result as it finishes, then all of them sorted by total quality. Fast notions run first.
+fn compare(locel: &SlimLinkedOCEL, skip: &[NotionKind]) {
+    let notions = [
+        NotionKind::Cc,
+        NotionKind::Pruned,
+        NotionKind::Flattening,
+        NotionKind::Divergence,
+        NotionKind::Leading,
+    ];
+    let mut runs: Vec<(NotionKind, Option<&str>)> = Vec::new();
+    for notion in notions.into_iter().filter(|n| !skip.contains(n)) {
+        if matches!(notion, NotionKind::Cc | NotionKind::Pruned) {
+            runs.push((notion, None));
+        } else {
+            runs.extend(locel.get_ob_types().map(|t| (notion, Some(t))));
+        }
     }
+
+    print_header();
+    let mut rows = Vec::with_capacity(runs.len());
+    for (notion, ob_type) in runs {
+        let start = Instant::now();
+        let executions = match (notion, ob_type) {
+            (NotionKind::Cc, _) => extract_by_connected_components(locel),
+            (NotionKind::Pruned, _) => extract_by_pruned_components(locel),
+            (NotionKind::Leading, Some(t)) => extract_by_leading_type(locel, t),
+            (NotionKind::Flattening, Some(t)) => extract_by_flattening(locel, t),
+            (NotionKind::Divergence, Some(t)) => extract_by_divergence(locel, t),
+            (_, None) => unreachable!("only cc and pruned run without a type"),
+        };
+        let time = start.elapsed();
+        let row = Row {
+            notion,
+            ob_type,
+            n_executions: executions.len(),
+            quality: quality(&executions, locel),
+            time,
+        };
+        print_row(&row);
+        rows.push(row);
+    }
+
+    rows.sort_by(|a, b| b.quality.total.total_cmp(&a.quality.total));
+    println!("\nBy total quality:");
+    print_header();
+    for row in &rows {
+        print_row(row);
+    }
+}
+
+fn main() {
+    let args = Args::parse();
+    let path = &args.path;
 
     // Load OCEL (format inferred from file extension)
     let locel = SlimLinkedOCEL::import_from_path(path).unwrap_or_else(|e| {
@@ -62,15 +172,19 @@ fn main() {
     println!("  Objects: {}", locel.get_num_obs());
     println!();
 
+    if let Some(Notion::Compare { skip }) = &args.notion {
+        compare(&locel, skip);
+        return;
+    }
+
     // Extract process executions with the chosen case notion
     let executions_start = Instant::now();
-    let executions = match notion {
-        [] => extract_by_connected_components(&locel),
-        [n] if n == "cc" => extract_by_connected_components(&locel),
-        [n, t] if n == "leading" => extract_by_leading_type(&locel, t),
-        [n, t] if n == "flattening" => extract_by_flattening(&locel, t),
-        [n, t] if n == "divergence" => extract_by_divergence(&locel, t),
-        [n] if n == "divergence" => {
+    let executions = match &args.notion {
+        None | Some(Notion::Cc) => extract_by_connected_components(&locel),
+        Some(Notion::Leading { object_type }) => extract_by_leading_type(&locel, object_type),
+        Some(Notion::Flattening { object_type }) => extract_by_flattening(&locel, object_type),
+        Some(Notion::Divergence { start_type: Some(t) }) => extract_by_divergence(&locel, t),
+        Some(Notion::Divergence { start_type: None }) => {
             let Some((start_type, _, executions)) = extract_by_divergence_best(&locel) else {
                 eprintln!("error: the log has no object types");
                 std::process::exit(1);
@@ -78,7 +192,8 @@ fn main() {
             println!("Best start type: {start_type}\n");
             executions
         }
-        _ => unreachable!("validated above"),
+        Some(Notion::Pruned) => extract_by_pruned_components(&locel),
+        Some(Notion::Compare { .. }) => unreachable!("handled above"),
     };
     let executions_dur = executions_start.elapsed();
     println!("Executions: {}", executions.len());
@@ -86,7 +201,7 @@ fn main() {
     print_quality(&quality(&executions, &locel));
     println!();
 
-    if no_variants {
+    if args.no_variants {
         return;
     }
 
