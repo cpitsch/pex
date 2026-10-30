@@ -11,6 +11,7 @@ use process_mining::core::event_data::object_centric::linked_ocel::{
     slim_linked_ocel::{EventIndex, ObjectIndex, SlimLinkedOCEL},
 };
 
+use super::connected_components::UnionFind;
 use crate::execution::ProcessExecution;
 
 /// Extract process executions using the leading-type approach.
@@ -23,51 +24,96 @@ use crate::execution::ProcessExecution;
 ///
 /// An event is included in an execution if at least one of its objects belongs to the cluster.
 /// Objects unreachable from a seed are silently omitted from that execution.
+///
+/// The BFS stops after the first level by which every object type of the seed's connected
+/// component has been reached, since all farther objects are excluded.
 pub fn extract_by_leading_type(locel: &SlimLinkedOCEL, leading_type: &str) -> Vec<ProcessExecution> {
     let ix = |ob: ObjectIndex| ob.into_inner() as usize;
+    let n_ob_types = locel.get_ob_types().count();
+
+    // Number of distinct object types per connected component, keyed by union-find root
+    let mut uf = UnionFind::new(locel.get_num_obs());
+    for ev in locel.get_all_evs() {
+        let mut objects = locel.get_e2o(ev).map(|(_, &ob)| ix(ob));
+        if let Some(first) = objects.next() {
+            for ob in objects {
+                uf.union(first, ob);
+            }
+        }
+    }
+    let mut types_by_root: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for ob in locel.get_all_obs() {
+        types_by_root
+            .entry(uf.find(ix(ob)))
+            .or_default()
+            .insert(ob.get_ob(locel).object_type);
+    }
+
     // Shared across seeds and reset only at the reached entries after each BFS, so a seed costs
     // time proportional to what it reaches rather than to the size of the log.
     let mut dist = vec![u32::MAX; locel.get_num_obs()];
+    let mut ev_seen = vec![false; locel.get_num_evs()];
+    let mut seen_evs: Vec<EventIndex> = Vec::new();
 
     locel
         .get_obs_of_type(leading_type)
         .map(|&seed| {
-            // BFS from seed to find distances to all reachable objects. `reached` doubles as the
-            // queue: objects are appended when first reached and processed in that order.
+            let n_types = types_by_root[&uf.find(ix(seed))].len();
+            // Minimum distance per object type, u32::MAX if not reached yet. Objects are
+            // reached in BFS order, so the first object of a type is a closest one.
+            let mut min_dist_by_type = vec![u32::MAX; n_ob_types];
+            min_dist_by_type[seed.get_ob(locel).object_type] = 0;
+            let mut n_types_reached = 1;
+
+            // BFS from seed. `reached` doubles as the queue: objects are appended when first
+            // reached and processed in that order.
             let mut reached = vec![seed];
             dist[ix(seed)] = 0;
             let mut head = 0;
+            let mut level = u32::MAX;
             while let Some(&o) = reached.get(head) {
                 head += 1;
                 let d = dist[ix(o)];
-                for (_, ev) in locel.get_e2o_rev(o) {
+                // At the first object of a level, `reached` holds exactly the objects up to that
+                // distance, so if all types are reached, no farther object can be included
+                if d != level {
+                    level = d;
+                    if n_types_reached == n_types {
+                        break;
+                    }
+                }
+                for (_, &ev) in locel.get_e2o_rev(o) {
+                    if ev_seen[ev.into_inner() as usize] {
+                        continue;
+                    }
+                    ev_seen[ev.into_inner() as usize] = true;
+                    seen_evs.push(ev);
                     for (_, &ob) in locel.get_e2o(ev) {
                         if dist[ix(ob)] == u32::MAX {
                             dist[ix(ob)] = d + 1;
                             reached.push(ob);
+                            let min_dist = &mut min_dist_by_type[ob.get_ob(locel).object_type];
+                            if *min_dist == u32::MAX {
+                                *min_dist = d + 1;
+                                n_types_reached += 1;
+                            }
                         }
                     }
                 }
-            }
-
-            // For each object type, find the minimum distance among reachable objects of that
-            // type. `reached` is in BFS order, so the first object seen of a type is the closest.
-            let mut min_dist_by_type: HashMap<usize, u32> = HashMap::new();
-            for &ob in &reached {
-                min_dist_by_type
-                    .entry(ob.get_ob(locel).object_type)
-                    .or_insert(dist[ix(ob)]);
             }
 
             // Include objects whose distance equals their type's minimum
             let objects: HashSet<ObjectIndex> = reached
                 .iter()
                 .copied()
-                .filter(|&ob| dist[ix(ob)] == min_dist_by_type[&ob.get_ob(locel).object_type])
+                .filter(|&ob| dist[ix(ob)] == min_dist_by_type[ob.get_ob(locel).object_type])
                 .collect();
 
             for &ob in &reached {
                 dist[ix(ob)] = u32::MAX;
+            }
+            for ev in seen_evs.drain(..) {
+                ev_seen[ev.into_inner() as usize] = false;
             }
 
             // Include all events that touch at least one object in this cluster
@@ -129,6 +175,33 @@ mod tests {
         assert!(exec_o1.events.contains(&e2_idx));
         assert!(exec_o2.events.contains(&e1_idx));
         assert!(exec_o2.events.contains(&e2_idx));
+    }
+
+    #[test]
+    fn leading_type_early_stop() {
+        // From o1: items x1, x2 at distance 1, packages p1, p2 at 2 (both must be kept, though
+        // p1 alone already completes the types), item x3 at 3 (excluded), truck t1 at 4 (kept,
+        // so the BFS must not stop before it)
+        let locel: SlimLinkedOCEL = process_mining::ocel![
+            events:
+            ("a", ["order:o1", "item:x1", "item:x2"]),
+            ("b", ["item:x1", "package:p1"]),
+            ("c", ["item:x2", "package:p2"]),
+            ("d", ["package:p2", "item:x3"]),
+            ("e", ["item:x3", "truck:t1"]),
+            o2o:
+        ]
+        .into();
+        let execs = extract_by_leading_type(&locel, "order");
+        assert_eq!(execs.len(), 1);
+        let objects: HashSet<ObjectIndex> = [
+            "order:o1", "item:x1", "item:x2", "package:p1", "package:p2", "truck:t1",
+        ]
+        .iter()
+        .map(|id| locel.get_ob_by_id(id).unwrap())
+        .collect();
+        assert_eq!(execs[0].objects, objects);
+        assert_eq!(execs[0].events.len(), 5);
     }
 
     #[test]
