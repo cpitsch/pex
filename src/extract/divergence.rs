@@ -247,20 +247,26 @@ pub fn quality(executions: &[ProcessExecution], locel: &SlimLinkedOCEL) -> Quali
     let mut ob_count = vec![0u32; locel.get_num_obs()];
     let mut ev_count = vec![0u32; locel.get_num_evs()];
     let mut edge_count = vec![0u32; n_edges];
+    // Marks the objects of the current execution, cheaper than `pe.objects.contains`
+    let mut in_objects = vec![false; locel.get_num_obs()];
     let mut size_sum = 0;
     for pe in executions {
         size_sum += pe.objects.len() + pe.events.len();
         for ob in &pe.objects {
             ob_count[ob.into_inner() as usize] += 1;
+            in_objects[ob.into_inner() as usize] = true;
         }
         for ev in &pe.events {
             let ev = ev.into_inner() as usize;
             ev_count[ev] += 1;
             for (i, ob) in ev_obs[ev].iter().enumerate() {
-                if pe.objects.contains(ob) {
+                if in_objects[ob.into_inner() as usize] {
                     edge_count[edge_offset[ev] + i] += 1;
                 }
             }
+        }
+        for ob in &pe.objects {
+            in_objects[ob.into_inner() as usize] = false;
         }
     }
 
