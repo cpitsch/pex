@@ -5,7 +5,7 @@ use petgraph::algo::is_isomorphic_matching;
 use petgraph::graph::{DiGraph, NodeIndex};
 use process_mining::core::event_data::object_centric::linked_ocel::{
     LinkedOCELAccess,
-    slim_linked_ocel::{EventIndex, SlimLinkedOCEL},
+    slim_linked_ocel::{EventIndex, ObjectIndex, SlimLinkedOCEL},
 };
 
 use crate::execution::ProcessExecution;
@@ -38,6 +38,7 @@ struct GraphBuilder {
     n_ob_types: usize,
     in_objects: Vec<bool>,
     node_of_ev: Vec<Option<NodeIndex>>,
+    ev_obs: Vec<ObjectIndex>,
     ob_evs: Vec<(EventIndex, NodeIndex)>,
     edges: Vec<(NodeIndex, NodeIndex, usize)>,
 }
@@ -48,6 +49,7 @@ impl GraphBuilder {
             n_ob_types: locel.get_ob_types().count(),
             in_objects: vec![false; locel.get_num_obs()],
             node_of_ev: vec![None; locel.get_num_evs()],
+            ev_obs: Vec::new(),
             ob_evs: Vec::new(),
             edges: Vec::new(),
         }
@@ -63,13 +65,19 @@ impl GraphBuilder {
             self.in_objects[ob.into_inner() as usize] = true;
         }
 
-        // Build one node per event
+        // Build one node per event. An event can relate to an object several times (with
+        // different qualifiers), so its objects are deduplicated before counting.
         for &ev in &pe.events {
+            self.ev_obs.clear();
+            self.ev_obs.extend(
+                ev.get_e2o(locel)
+                    .filter(|ob| self.in_objects[ob.into_inner() as usize]),
+            );
+            self.ev_obs.sort_unstable();
+            self.ev_obs.dedup();
             let mut ob_type_counts = vec![0usize; self.n_ob_types];
-            for (_, ob) in locel.get_e2o(ev) {
-                if self.in_objects[ob.into_inner() as usize] {
-                    ob_type_counts[ob.get_ob(locel).object_type] += 1;
-                }
+            for ob in &self.ev_obs {
+                ob_type_counts[ob.get_ob(locel).object_type] += 1;
             }
             let node = graph.add_node(EventLabel {
                 activity: ev.get_ev(locel).event_type,
@@ -80,16 +88,15 @@ impl GraphBuilder {
 
         // Build edges: for each object, connect only *consecutive* events in that
         // object's timeline (the paper's directly-follows relation, Definition 2),
-        // not every pair. `get_e2o_rev` makes no ordering guarantee, so sort by
-        // (timestamp, event) explicitly before pairing up neighbors.
+        // not every pair. `get_e2o_rev` lists each event once, ordered by event index rather
+        // than time, so sort by (timestamp, event) before pairing up neighbors.
         self.edges.clear();
         for &ob in &pe.objects {
             let ob_type = ob.get_ob(locel).object_type;
             self.ob_evs.clear();
             self.ob_evs.extend(
-                locel
-                    .get_e2o_rev(ob)
-                    .filter_map(|(_, &ev)| Some((ev, self.node_of_ev[ev.into_inner() as usize]?))),
+                ob.get_e2o_rev(locel)
+                    .filter_map(|&ev| Some((ev, self.node_of_ev[ev.into_inner() as usize]?))),
             );
             self.ob_evs.sort_by_key(|&(ev, _)| (locel.get_ev_time(ev), ev));
             for pair in self.ob_evs.windows(2) {
@@ -277,6 +284,24 @@ mod tests {
             fingerprint(&builder.build(&execs[1], &locel)),
         );
         assert_eq!(compute_variants(&execs, &locel).len(), 2);
+    }
+
+    #[test]
+    fn repeated_relation_counts_once() {
+        // `a` relates to x1 twice: x1 counts once in a's label, and there is no self-loop
+        let locel: SlimLinkedOCEL = process_mining::ocel![
+            events:
+            ("a", ["item:x1", "item:x1"]),
+            ("b", ["item:x1"]),
+            o2o:
+        ]
+        .into();
+        let execs = extract_by_connected_components(&locel);
+        let g = GraphBuilder::new(&locel).build(&execs[0], &locel);
+        assert_eq!(g.node_count(), 2);
+        assert!(g.node_weights().all(|label| label.ob_type_counts == vec![1]));
+        assert_eq!(g.edge_count(), 1);
+        assert!(g.edge_weights().all(|label| *label == vec![1]));
     }
 
     /// Reproduce the example from Figure 3 of Adams et al., "Defining Cases and

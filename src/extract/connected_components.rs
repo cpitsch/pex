@@ -74,7 +74,7 @@ pub fn extract_by_connected_components(locel: &SlimLinkedOCEL) -> Vec<ProcessExe
 
     // Union all objects that co-participate in the same event
     for ev in locel.get_all_evs() {
-        let mut objects = locel.get_e2o(ev).map(|(_, ob)| ix(*ob));
+        let mut objects = ev.get_e2o(locel).map(|&ob| ix(ob));
         if let Some(first) = objects.next() {
             for ob in objects {
                 uf.union(first, ob);
@@ -92,8 +92,8 @@ pub fn extract_by_connected_components(locel: &SlimLinkedOCEL) -> Vec<ProcessExe
     // Assign each event to the component of its first object
     let mut component_events: HashMap<usize, HashSet<EventIndex>> = HashMap::new();
     for ev in locel.get_all_evs() {
-        if let Some((_, ob)) = locel.get_e2o(ev).next() {
-            let root = uf.find(ix(*ob));
+        if let Some(&ob) = ev.get_e2o(locel).next() {
+            let root = uf.find(ix(ob));
             component_events.entry(root).or_default().insert(ev);
         }
         // Events with no E2O relationships are dropped (not part of any execution)

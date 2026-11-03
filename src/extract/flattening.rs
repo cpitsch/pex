@@ -18,7 +18,7 @@ pub fn extract_by_flattening(locel: &SlimLinkedOCEL, object_type: &str) -> Vec<P
         .get_obs_of_type(object_type)
         .map(|&ob| ProcessExecution {
             objects: HashSet::from([ob]),
-            events: locel.get_e2o_rev(ob).map(|(_, &ev)| ev).collect(),
+            events: ob.get_e2o_rev(locel).copied().collect(),
         })
         .collect()
 }

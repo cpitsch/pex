@@ -34,7 +34,7 @@ pub fn extract_by_leading_type(locel: &SlimLinkedOCEL, leading_type: &str) -> Ve
     // Number of distinct object types per connected component, keyed by union-find root
     let mut uf = UnionFind::new(locel.get_num_obs());
     for ev in locel.get_all_evs() {
-        let mut objects = locel.get_e2o(ev).map(|(_, &ob)| ix(ob));
+        let mut objects = ev.get_e2o(locel).map(|&ob| ix(ob));
         if let Some(first) = objects.next() {
             for ob in objects {
                 uf.union(first, ob);
@@ -82,13 +82,13 @@ pub fn extract_by_leading_type(locel: &SlimLinkedOCEL, leading_type: &str) -> Ve
                         break;
                     }
                 }
-                for (_, &ev) in locel.get_e2o_rev(o) {
+                for &ev in o.get_e2o_rev(locel) {
                     if ev_seen[ev.into_inner() as usize] {
                         continue;
                     }
                     ev_seen[ev.into_inner() as usize] = true;
                     seen_evs.push(ev);
-                    for (_, &ob) in locel.get_e2o(ev) {
+                    for &ob in ev.get_e2o(locel) {
                         if dist[ix(ob)] == u32::MAX {
                             dist[ix(ob)] = d + 1;
                             reached.push(ob);
@@ -119,8 +119,8 @@ pub fn extract_by_leading_type(locel: &SlimLinkedOCEL, leading_type: &str) -> Ve
             // Include all events that touch at least one object in this cluster
             let events: HashSet<EventIndex> = objects
                 .iter()
-                .flat_map(|ob| locel.get_e2o_rev(ob))
-                .map(|(_, &ev)| ev)
+                .flat_map(|ob| ob.get_e2o_rev(locel))
+                .copied()
                 .collect();
 
             ProcessExecution { objects, events }

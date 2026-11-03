@@ -23,7 +23,7 @@ fn event_objects(locel: &SlimLinkedOCEL) -> Vec<Vec<ObjectIndex>> {
     locel
         .get_all_evs()
         .map(|ev| {
-            let mut obs: Vec<ObjectIndex> = locel.get_e2o(ev).map(|(_, &ob)| ob).collect();
+            let mut obs: Vec<ObjectIndex> = ev.get_e2o(locel).copied().collect();
             obs.sort_unstable();
             obs.dedup();
             obs
@@ -53,7 +53,7 @@ impl DivergingTypes {
         for ob in locel.get_all_obs() {
             let ob_type = ob.get_ob(locel).object_type;
             first_of_activity.clear();
-            for (_, &ev) in locel.get_e2o_rev(ob) {
+            for &ev in ob.get_e2o_rev(locel) {
                 let activity = ev.get_ev(locel).event_type;
                 let first = *first_of_activity.entry(activity).or_insert(ev);
                 if ev_obs[ev_ix(first)] != ev_obs[ev_ix(ev)] {
@@ -102,7 +102,7 @@ pub fn extract_by_divergence(locel: &SlimLinkedOCEL, start_type: &str) -> Vec<Pr
                 // E'': events of the frontier not yet in the case
                 let level_start = events.len();
                 for &o in &frontier {
-                    for (_, &ev) in locel.get_e2o_rev(o) {
+                    for &ev in o.get_e2o_rev(locel) {
                         if !ev_seen[ev_ix(ev)] {
                             ev_seen[ev_ix(ev)] = true;
                             events.push(ev);
@@ -115,7 +115,7 @@ pub fn extract_by_divergence(locel: &SlimLinkedOCEL, start_type: &str) -> Vec<Pr
                 frontier.clear();
                 for &ev in new_events {
                     let activity = ev.get_ev(locel).event_type;
-                    for (_, &ob) in locel.get_e2o(ev) {
+                    for &ob in ev.get_e2o(locel) {
                         let t = ob_type(ob);
                         if !ob_seen[ob_ix(ob)] && t != start_type_ix && !div.contains(activity, t) {
                             ob_seen[ob_ix(ob)] = true;
@@ -128,7 +128,7 @@ pub fn extract_by_divergence(locel: &SlimLinkedOCEL, start_type: &str) -> Vec<Pr
                 // O''': the remaining objects are leaves. Added after O'', so an object reached
                 // both ways in the same level is expanded.
                 for &ev in new_events {
-                    for (_, &ob) in locel.get_e2o(ev) {
+                    for &ob in ev.get_e2o(locel) {
                         if !ob_seen[ob_ix(ob)] && ob_type(ob) != start_type_ix {
                             ob_seen[ob_ix(ob)] = true;
                             objects.push(ob);
@@ -167,7 +167,7 @@ pub fn extract_by_pruned_components(locel: &SlimLinkedOCEL) -> Vec<ProcessExecut
     let mut uf = UnionFind::new(n_obs + locel.get_num_evs());
     for ev in locel.get_all_evs() {
         let activity = ev.get_ev(locel).event_type;
-        for (_, &ob) in locel.get_e2o(ev) {
+        for &ob in ev.get_e2o(locel) {
             if !div.contains(activity, ob.get_ob(locel).object_type) {
                 uf.union(ev_node(ev), ob_node(ob));
             }
@@ -179,7 +179,7 @@ pub fn extract_by_pruned_components(locel: &SlimLinkedOCEL) -> Vec<ProcessExecut
     let mut executions: Vec<ProcessExecution> = Vec::new();
     let mut execution_of_root: HashMap<usize, usize> = HashMap::new();
     for ev in locel.get_all_evs() {
-        if locel.get_e2o(ev).next().is_none() {
+        if ev.get_e2o(locel).next().is_none() {
             continue;
         }
         let root = uf.find(ev_node(ev));
@@ -191,7 +191,7 @@ pub fn extract_by_pruned_components(locel: &SlimLinkedOCEL) -> Vec<ProcessExecut
             executions.len() - 1
         });
         executions[i].events.insert(ev);
-        executions[i].objects.extend(locel.get_e2o(ev).map(|(_, &ob)| ob));
+        executions[i].objects.extend(ev.get_e2o(locel).copied());
     }
     executions
 }
