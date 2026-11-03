@@ -61,13 +61,13 @@ impl GraphBuilder {
         locel: &SlimLinkedOCEL,
     ) -> DiGraph<EventLabel, Vec<usize>> {
         let mut graph: DiGraph<EventLabel, Vec<usize>> = DiGraph::new();
-        for &ob in &pe.objects {
+        for &ob in pe.objects() {
             self.in_objects[ob.into_inner() as usize] = true;
         }
 
         // Build one node per event. An event can relate to an object several times (with
         // different qualifiers), so its objects are deduplicated before counting.
-        for &ev in &pe.events {
+        for &ev in pe.events() {
             self.ev_obs.clear();
             self.ev_obs.extend(
                 ev.get_e2o(locel)
@@ -91,7 +91,7 @@ impl GraphBuilder {
         // not every pair. `get_e2o_rev` lists each event once, ordered by event index rather
         // than time, so sort by (timestamp, event) before pairing up neighbors.
         self.edges.clear();
-        for &ob in &pe.objects {
+        for &ob in pe.objects() {
             let ob_type = ob.get_ob(locel).object_type;
             self.ob_evs.clear();
             self.ob_evs.extend(
@@ -114,10 +114,10 @@ impl GraphBuilder {
             graph.add_edge(run[0].0, run[0].1, label);
         }
 
-        for &ob in &pe.objects {
+        for &ob in pe.objects() {
             self.in_objects[ob.into_inner() as usize] = false;
         }
-        for &ev in &pe.events {
+        for &ev in pe.events() {
             self.node_of_ev[ev.into_inner() as usize] = None;
         }
         graph

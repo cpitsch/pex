@@ -7,7 +7,7 @@
 //! as leaves, without expanding them. Also the paper's quality measures, used
 //! to pick the best start type, and connected components of the pruned graph.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use process_mining::core::event_data::object_centric::linked_ocel::{
     LinkedOCELAccess,
@@ -144,10 +144,7 @@ pub fn extract_by_divergence(locel: &SlimLinkedOCEL, start_type: &str) -> Vec<Pr
                 ev_seen[ev_ix(ev)] = false;
             }
 
-            ProcessExecution {
-                objects: objects.into_iter().collect(),
-                events: events.into_iter().collect(),
-            }
+            ProcessExecution::new(objects, events)
         })
         .collect()
 }
@@ -176,24 +173,25 @@ pub fn extract_by_pruned_components(locel: &SlimLinkedOCEL) -> Vec<ProcessExecut
 
     // All objects of a component's events join it: those linked by a kept edge are its members
     // anyway, the others are leaves
-    let mut executions: Vec<ProcessExecution> = Vec::new();
-    let mut execution_of_root: HashMap<usize, usize> = HashMap::new();
+    let mut component_of_root = vec![usize::MAX; n_obs + locel.get_num_evs()];
+    let mut components: Vec<(Vec<ObjectIndex>, Vec<EventIndex>)> = Vec::new();
     for ev in locel.get_all_evs() {
         if ev.get_e2o(locel).next().is_none() {
             continue;
         }
         let root = uf.find(ev_node(ev));
-        let i = *execution_of_root.entry(root).or_insert_with(|| {
-            executions.push(ProcessExecution {
-                objects: HashSet::new(),
-                events: HashSet::new(),
-            });
-            executions.len() - 1
-        });
-        executions[i].events.insert(ev);
-        executions[i].objects.extend(ev.get_e2o(locel).copied());
+        if component_of_root[root] == usize::MAX {
+            component_of_root[root] = components.len();
+            components.push((Vec::new(), Vec::new()));
+        }
+        let (objects, events) = &mut components[component_of_root[root]];
+        events.push(ev);
+        objects.extend(ev.get_e2o(locel).copied());
     }
-    executions
+    components
+        .into_iter()
+        .map(|(objects, events)| ProcessExecution::new(objects, events))
+        .collect()
 }
 
 /// Run [`extract_by_divergence`] for every object type and return the start type whose
@@ -247,16 +245,16 @@ pub fn quality(executions: &[ProcessExecution], locel: &SlimLinkedOCEL) -> Quali
     let mut ob_count = vec![0u32; locel.get_num_obs()];
     let mut ev_count = vec![0u32; locel.get_num_evs()];
     let mut edge_count = vec![0u32; n_edges];
-    // Marks the objects of the current execution, cheaper than `pe.objects.contains`
+    // Marks the objects of the current execution, cheaper than `pe.contains_object`
     let mut in_objects = vec![false; locel.get_num_obs()];
     let mut size_sum = 0;
     for pe in executions {
-        size_sum += pe.objects.len() + pe.events.len();
-        for ob in &pe.objects {
+        size_sum += pe.objects().len() + pe.events().len();
+        for ob in pe.objects() {
             ob_count[ob.into_inner() as usize] += 1;
             in_objects[ob.into_inner() as usize] = true;
         }
-        for ev in &pe.events {
+        for ev in pe.events() {
             let ev = ev.into_inner() as usize;
             ev_count[ev] += 1;
             for (i, ob) in ev_obs[ev].iter().enumerate() {
@@ -265,7 +263,7 @@ pub fn quality(executions: &[ProcessExecution], locel: &SlimLinkedOCEL) -> Quali
                 }
             }
         }
-        for ob in &pe.objects {
+        for ob in pe.objects() {
             in_objects[ob.into_inner() as usize] = false;
         }
     }
@@ -316,15 +314,14 @@ mod tests {
         evs: &[usize],
     ) {
         let first = locel.get_ob_by_id(obs[0]).unwrap();
-        let exec = execs.iter().find(|ex| ex.objects.contains(&first)).unwrap();
-        let expected_obs: HashSet<ObjectIndex> =
-            obs.iter().map(|id| locel.get_ob_by_id(id).unwrap()).collect();
-        let expected_evs: HashSet<EventIndex> = evs
-            .iter()
-            .map(|i| locel.get_ev_by_id(format!("ev:{i}")).unwrap())
-            .collect();
-        assert_eq!(exec.objects, expected_obs, "objects of {}", obs[0]);
-        assert_eq!(exec.events, expected_evs, "events of {}", obs[0]);
+        let exec = execs.iter().find(|ex| ex.contains_object(first)).unwrap();
+        let expected = ProcessExecution::new(
+            obs.iter().map(|id| locel.get_ob_by_id(id).unwrap()).collect(),
+            evs.iter()
+                .map(|i| locel.get_ev_by_id(format!("ev:{i}")).unwrap())
+                .collect(),
+        );
+        assert_eq!(*exec, expected, "case of {}", obs[0]);
     }
 
     #[test]
@@ -415,13 +412,20 @@ mod tests {
 
         let ob = |id| locel.get_ob_by_id(id).unwrap();
         let ev = |i| locel.get_ev_by_id(format!("ev:{i}")).unwrap();
-        let exec_a1 = execs.iter().find(|ex| ex.objects.contains(&ob("a:a1"))).unwrap();
-        let exec_a2 = execs.iter().find(|ex| ex.objects.contains(&ob("a:a2"))).unwrap();
+        let exec_a1 = execs.iter().find(|ex| ex.contains_object(ob("a:a1"))).unwrap();
+        let exec_a2 = execs.iter().find(|ex| ex.contains_object(ob("a:a2"))).unwrap();
 
-        assert_eq!(exec_a1.objects, HashSet::from([ob("a:a1"), ob("x:x1"), ob("y:y1")]));
-        assert_eq!(exec_a1.events, HashSet::from([ev(1), ev(2), ev(3), ev(4)]));
-        assert_eq!(exec_a2.objects, HashSet::from([ob("a:a2"), ob("x:x1")]));
-        assert_eq!(exec_a2.events, HashSet::from([ev(2)]));
+        assert_eq!(
+            *exec_a1,
+            ProcessExecution::new(
+                vec![ob("a:a1"), ob("x:x1"), ob("y:y1")],
+                vec![ev(1), ev(2), ev(3), ev(4)]
+            )
+        );
+        assert_eq!(
+            *exec_a2,
+            ProcessExecution::new(vec![ob("a:a2"), ob("x:x1")], vec![ev(2)])
+        );
     }
 
     #[test]
@@ -469,7 +473,7 @@ mod tests {
         let execs = extract_by_pruned_components(&locel);
         assert_eq!(execs.len(), 3);
         for ex in &execs {
-            assert_eq!((ex.objects.len(), ex.events.len()), (2, 1));
+            assert_eq!((ex.objects().len(), ex.events().len()), (2, 1));
         }
     }
 

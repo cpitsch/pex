@@ -4,8 +4,6 @@
 //! Each connected component of the object graph is one execution. Computed with a single
 //! union-find pass over the events.
 
-use std::collections::{HashMap, HashSet};
-
 use process_mining::core::event_data::object_centric::linked_ocel::{
     LinkedOCELAccess,
     slim_linked_ocel::{EventIndex, ObjectIndex, SlimLinkedOCEL},
@@ -82,29 +80,30 @@ pub fn extract_by_connected_components(locel: &SlimLinkedOCEL) -> Vec<ProcessExe
         }
     }
 
-    // Group objects by their component root
-    let mut component_objects: HashMap<usize, HashSet<ObjectIndex>> = HashMap::new();
+    // Number components in order of their first object, so the output order is deterministic.
+    // Objects and events are visited in index order, so each component's lists come out sorted.
+    let mut component_of_root = vec![usize::MAX; locel.get_num_obs()];
+    let mut components: Vec<(Vec<ObjectIndex>, Vec<EventIndex>)> = Vec::new();
     for ob in locel.get_all_obs() {
         let root = uf.find(ix(ob));
-        component_objects.entry(root).or_default().insert(ob);
+        if component_of_root[root] == usize::MAX {
+            component_of_root[root] = components.len();
+            components.push((Vec::new(), Vec::new()));
+        }
+        components[component_of_root[root]].0.push(ob);
     }
 
     // Assign each event to the component of its first object
-    let mut component_events: HashMap<usize, HashSet<EventIndex>> = HashMap::new();
     for ev in locel.get_all_evs() {
         if let Some(&ob) = ev.get_e2o(locel).next() {
-            let root = uf.find(ix(ob));
-            component_events.entry(root).or_default().insert(ev);
+            components[component_of_root[uf.find(ix(ob))]].1.push(ev);
         }
         // Events with no E2O relationships are dropped (not part of any execution)
     }
 
-    component_objects
+    components
         .into_iter()
-        .map(|(root, objects)| ProcessExecution {
-            objects,
-            events: component_events.remove(&root).unwrap_or_default(),
-        })
+        .map(|(objects, events)| ProcessExecution::new(objects, events))
         .collect()
 }
 
@@ -125,8 +124,8 @@ mod tests {
         .into();
         let execs = extract_by_connected_components(&locel);
         assert_eq!(execs.len(), 1);
-        assert_eq!(execs[0].objects.len(), 2);
-        assert_eq!(execs[0].events.len(), 1);
+        assert_eq!(execs[0].objects().len(), 2);
+        assert_eq!(execs[0].events().len(), 1);
     }
 
     #[test]
@@ -142,8 +141,8 @@ mod tests {
         let execs = extract_by_connected_components(&locel);
         assert_eq!(execs.len(), 2);
         for ex in &execs {
-            assert_eq!(ex.objects.len(), 1);
-            assert_eq!(ex.events.len(), 1);
+            assert_eq!(ex.objects().len(), 1);
+            assert_eq!(ex.events().len(), 1);
         }
     }
 
@@ -204,23 +203,23 @@ mod tests {
 
         let pe_left = executions
             .iter()
-            .find(|pe| pe.objects.contains(&o1))
+            .find(|pe| pe.contains_object(o1))
             .unwrap();
         let pe_right = executions
             .iter()
-            .find(|pe| pe.objects.contains(&o2))
+            .find(|pe| pe.contains_object(o2))
             .unwrap();
 
         // Left component: {o1, m1, m2} with 6 events (e1–e6)
-        assert_eq!(pe_left.objects.len(), 3);
-        assert!(pe_left.objects.contains(&m1));
-        assert!(pe_left.objects.contains(&m2));
-        assert_eq!(pe_left.events.len(), 6);
+        assert_eq!(pe_left.objects().len(), 3);
+        assert!(pe_left.contains_object(m1));
+        assert!(pe_left.contains_object(m2));
+        assert_eq!(pe_left.events().len(), 6);
 
         // Right component: {o2, m3, m4} with 6 events (e7–e12)
-        assert_eq!(pe_right.objects.len(), 3);
-        assert!(pe_right.objects.contains(&m3));
-        assert!(pe_right.objects.contains(&m4));
-        assert_eq!(pe_right.events.len(), 6);
+        assert_eq!(pe_right.objects().len(), 3);
+        assert!(pe_right.contains_object(m3));
+        assert!(pe_right.contains_object(m4));
+        assert_eq!(pe_right.events().len(), 6);
     }
 }

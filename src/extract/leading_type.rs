@@ -103,7 +103,7 @@ pub fn extract_by_leading_type(locel: &SlimLinkedOCEL, leading_type: &str) -> Ve
             }
 
             // Include objects whose distance equals their type's minimum
-            let objects: HashSet<ObjectIndex> = reached
+            let objects: Vec<ObjectIndex> = reached
                 .iter()
                 .copied()
                 .filter(|&ob| dist[ix(ob)] == min_dist_by_type[ob.get_ob(locel).object_type])
@@ -116,14 +116,22 @@ pub fn extract_by_leading_type(locel: &SlimLinkedOCEL, leading_type: &str) -> Ve
                 ev_seen[ev.into_inner() as usize] = false;
             }
 
-            // Include all events that touch at least one object in this cluster
-            let events: HashSet<EventIndex> = objects
-                .iter()
-                .flat_map(|ob| ob.get_e2o_rev(locel))
-                .copied()
-                .collect();
+            // Include all events that touch at least one object in this cluster, marking them in
+            // `ev_seen` to skip duplicates
+            let mut events: Vec<EventIndex> = Vec::new();
+            for ob in &objects {
+                for &ev in ob.get_e2o_rev(locel) {
+                    if !ev_seen[ev.into_inner() as usize] {
+                        ev_seen[ev.into_inner() as usize] = true;
+                        events.push(ev);
+                    }
+                }
+            }
+            for &ev in &events {
+                ev_seen[ev.into_inner() as usize] = false;
+            }
 
-            ProcessExecution { objects, events }
+            ProcessExecution::new(objects, events)
         })
         .collect()
 }
@@ -159,22 +167,22 @@ mod tests {
 
         let exec_o1 = execs
             .iter()
-            .find(|ex| ex.objects.contains(&o1_idx))
+            .find(|ex| ex.contains_object(o1_idx))
             .unwrap();
         let exec_o2 = execs
             .iter()
-            .find(|ex| ex.objects.contains(&o2_idx))
+            .find(|ex| ex.contains_object(o2_idx))
             .unwrap();
 
         // c1 is duplicated into both executions
-        assert!(exec_o1.objects.contains(&c1_idx));
-        assert!(exec_o2.objects.contains(&c1_idx));
+        assert!(exec_o1.contains_object(c1_idx));
+        assert!(exec_o2.contains_object(c1_idx));
 
         // both executions see both events (via c1)
-        assert!(exec_o1.events.contains(&e1_idx));
-        assert!(exec_o1.events.contains(&e2_idx));
-        assert!(exec_o2.events.contains(&e1_idx));
-        assert!(exec_o2.events.contains(&e2_idx));
+        assert!(exec_o1.contains_event(e1_idx));
+        assert!(exec_o1.contains_event(e2_idx));
+        assert!(exec_o2.contains_event(e1_idx));
+        assert!(exec_o2.contains_event(e2_idx));
     }
 
     #[test]
@@ -194,14 +202,15 @@ mod tests {
         .into();
         let execs = extract_by_leading_type(&locel, "order");
         assert_eq!(execs.len(), 1);
-        let objects: HashSet<ObjectIndex> = [
+        let mut objects: Vec<ObjectIndex> = [
             "order:o1", "item:x1", "item:x2", "package:p1", "package:p2", "truck:t1",
         ]
         .iter()
         .map(|id| locel.get_ob_by_id(id).unwrap())
         .collect();
-        assert_eq!(execs[0].objects, objects);
-        assert_eq!(execs[0].events.len(), 5);
+        objects.sort_unstable();
+        assert_eq!(execs[0].objects(), objects);
+        assert_eq!(execs[0].events().len(), 5);
     }
 
     #[test]
