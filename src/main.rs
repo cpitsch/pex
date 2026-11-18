@@ -1,3 +1,7 @@
+use std::borrow::Cow;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -45,6 +49,9 @@ enum Notion {
         /// Also count variants (slow and memory-heavy for leading type)
         #[arg(long)]
         variants: bool,
+        /// Also append each result to this CSV file, writing the header if the file is new
+        #[arg(long)]
+        csv: Option<PathBuf>,
     },
 }
 
@@ -119,10 +126,66 @@ fn print_row(row: &Row) {
     println!("{line}");
 }
 
+/// Quote a CSV field if it contains a comma, quote or line break
+fn csv_field(s: &str) -> Cow<'_, str> {
+    if s.contains([',', '"', '\n', '\r']) {
+        Cow::Owned(format!("\"{}\"", s.replace('"', "\"\"")))
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
+const CSV_HEADER: &str = "log,notion,type,executions,correctness,objects,events,e2o,simplicity,\
+                          total,time_ms,variants,variant_time_ms";
+
+/// One CSV line for `row`, with times in milliseconds and the variant columns empty if not
+/// computed, so files from runs with and without `--variants` share one header
+fn csv_row(log: &str, row: &Row) -> String {
+    let q = &row.quality;
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let (n_variants, variant_time) = match row.variants {
+        Some((n, time)) => (n.to_string(), format!("{:.3}", ms(time))),
+        None => (String::new(), String::new()),
+    };
+    format!(
+        "{},{},{},{},{},{},{},{},{},{},{:.3},{},{}",
+        csv_field(log),
+        row.notion.name(),
+        csv_field(row.ob_type.unwrap_or("")),
+        row.n_executions,
+        q.correctness,
+        q.objects,
+        q.events,
+        q.e2o,
+        q.simplicity,
+        q.total,
+        ms(row.time),
+        n_variants,
+        variant_time
+    )
+}
+
+/// Open `path` for appending, writing the header if the file is new or empty
+fn open_csv(path: &Path) -> io::Result<File> {
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    if file.metadata()?.len() == 0 {
+        writeln!(file, "{CSV_HEADER}")?;
+    }
+    Ok(file)
+}
+
 /// Run every notion not in `skip` for every object type (cc and pruned once), printing each
 /// result as it finishes, then all of them sorted by total quality. Fast notions run first.
-/// With `variants`, also counts the variants of each result.
-fn compare(locel: &SlimLinkedOCEL, skip: &[NotionKind], variants: bool) {
+/// With `variants`, also counts the variants of each result. With `csv`, each result is also
+/// appended to that file as soon as it finishes, so an aborted run keeps its finished rows.
+fn compare(
+    locel: &SlimLinkedOCEL,
+    log: &str,
+    skip: &[NotionKind],
+    variants: bool,
+    csv: Option<&Path>,
+) -> io::Result<()> {
+    let mut csv = csv.map(open_csv).transpose()?;
     let notions = [
         NotionKind::Cc,
         NotionKind::Pruned,
@@ -166,6 +229,9 @@ fn compare(locel: &SlimLinkedOCEL, skip: &[NotionKind], variants: bool) {
             variants,
         };
         print_row(&row);
+        if let Some(file) = &mut csv {
+            writeln!(file, "{}", csv_row(log, &row))?;
+        }
         rows.push(row);
     }
 
@@ -175,6 +241,7 @@ fn compare(locel: &SlimLinkedOCEL, skip: &[NotionKind], variants: bool) {
     for row in &rows {
         print_row(row);
     }
+    Ok(())
 }
 
 fn main() {
@@ -192,8 +259,11 @@ fn main() {
     println!("  Objects: {}", locel.get_num_obs());
     println!();
 
-    if let Some(Notion::Compare { skip, variants }) = &args.notion {
-        compare(&locel, skip, *variants);
+    if let Some(Notion::Compare { skip, variants, csv }) = &args.notion {
+        if let Err(e) = compare(&locel, path, skip, *variants, csv.as_deref()) {
+            eprintln!("error: could not write the CSV file: {e}");
+            std::process::exit(1);
+        }
         return;
     }
 
