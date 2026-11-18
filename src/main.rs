@@ -37,11 +37,14 @@ enum Notion {
     Divergence { start_type: Option<String> },
     /// Connected components after pruning E2O edges whose object type diverges on the activity
     Pruned,
-    /// Run every case notion for every object type and compare their quality, without variants
+    /// Run every case notion for every object type and compare their quality
     Compare {
         /// Case notion to leave out; can be repeated
         #[arg(long, value_enum)]
         skip: Vec<NotionKind>,
+        /// Also count variants (slow and memory-heavy for leading type)
+        #[arg(long)]
+        variants: bool,
     },
 }
 
@@ -79,19 +82,25 @@ struct Row<'a> {
     n_executions: usize,
     quality: Quality,
     time: Duration,
+    /// Number of variants and the time to compute them, if requested
+    variants: Option<(usize, Duration)>,
 }
 
-fn print_header() {
-    println!(
+fn print_header(variants: bool) {
+    let mut line = format!(
         "{:<11} {:<12} {:>10} {:>11} {:>7} {:>7} {:>7} {:>10} {:>7} {:>10}",
         "notion", "type", "executions", "correctness", "objects", "events", "e2o", "simplicity",
         "total", "time"
     );
+    if variants {
+        line += &format!(" {:>8} {:>13}", "variants", "variant time");
+    }
+    println!("{line}");
 }
 
 fn print_row(row: &Row) {
     let q = &row.quality;
-    println!(
+    let mut line = format!(
         "{:<11} {:<12} {:>10} {:>11.3} {:>7.3} {:>7.3} {:>7.3} {:>10.3} {:>7.3} {:>10}",
         row.notion.name(),
         row.ob_type.unwrap_or("-"),
@@ -104,11 +113,16 @@ fn print_row(row: &Row) {
         q.total,
         format!("{:.2?}", row.time)
     );
+    if let Some((n_variants, time)) = row.variants {
+        line += &format!(" {:>8} {:>13}", n_variants, format!("{time:.2?}"));
+    }
+    println!("{line}");
 }
 
 /// Run every notion not in `skip` for every object type (cc and pruned once), printing each
 /// result as it finishes, then all of them sorted by total quality. Fast notions run first.
-fn compare(locel: &SlimLinkedOCEL, skip: &[NotionKind]) {
+/// With `variants`, also counts the variants of each result.
+fn compare(locel: &SlimLinkedOCEL, skip: &[NotionKind], variants: bool) {
     let notions = [
         NotionKind::Cc,
         NotionKind::Pruned,
@@ -125,7 +139,7 @@ fn compare(locel: &SlimLinkedOCEL, skip: &[NotionKind]) {
         }
     }
 
-    print_header();
+    print_header(variants);
     let mut rows = Vec::with_capacity(runs.len());
     for (notion, ob_type) in runs {
         let start = Instant::now();
@@ -138,12 +152,18 @@ fn compare(locel: &SlimLinkedOCEL, skip: &[NotionKind]) {
             (_, None) => unreachable!("only cc and pruned run without a type"),
         };
         let time = start.elapsed();
+        let variants = variants.then(|| {
+            let start = Instant::now();
+            let n_variants = compute_variants(&executions, locel).len();
+            (n_variants, start.elapsed())
+        });
         let row = Row {
             notion,
             ob_type,
             n_executions: executions.len(),
             quality: quality(&executions, locel),
             time,
+            variants,
         };
         print_row(&row);
         rows.push(row);
@@ -151,7 +171,7 @@ fn compare(locel: &SlimLinkedOCEL, skip: &[NotionKind]) {
 
     rows.sort_by(|a, b| b.quality.total.total_cmp(&a.quality.total));
     println!("\nBy total quality:");
-    print_header();
+    print_header(variants);
     for row in &rows {
         print_row(row);
     }
@@ -172,8 +192,8 @@ fn main() {
     println!("  Objects: {}", locel.get_num_obs());
     println!();
 
-    if let Some(Notion::Compare { skip }) = &args.notion {
-        compare(&locel, skip);
+    if let Some(Notion::Compare { skip, variants }) = &args.notion {
+        compare(&locel, skip, *variants);
         return;
     }
 
