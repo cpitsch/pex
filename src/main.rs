@@ -1,5 +1,6 @@
 use std::borrow::Cow;
-use std::fs::{File, OpenOptions};
+use std::fmt::Display;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -19,8 +20,9 @@ use pex::{
 /// Extract process executions from an OCEL log, print their quality and group them into variants
 #[derive(Parser)]
 struct Args {
-    /// Path to an OCEL file (.xml, .json, .ocel.json, optionally .gz)
-    path: String,
+    /// Path to an OCEL file (.xml, .json, .jsonocel, .xmlocel, optionally .gz), or for compare a
+    /// directory, whose log files are compared one after another
+    path: PathBuf,
     /// Case notion, connected components if omitted
     #[command(subcommand)]
     notion: Option<Notion>,
@@ -177,15 +179,14 @@ fn open_csv(path: &Path) -> io::Result<File> {
 /// Run every notion not in `skip` for every object type (cc and pruned once), printing each
 /// result as it finishes, then all of them sorted by total quality. Fast notions run first.
 /// With `variants`, also counts the variants of each result. With `csv`, each result is also
-/// appended to that file as soon as it finishes, so an aborted run keeps its finished rows.
+/// written to that file as soon as it finishes, so an aborted run keeps its finished rows.
 fn compare(
     locel: &SlimLinkedOCEL,
     log: &str,
     skip: &[NotionKind],
     variants: bool,
-    csv: Option<&Path>,
+    mut csv: Option<&mut File>,
 ) -> io::Result<()> {
-    let mut csv = csv.map(open_csv).transpose()?;
     let notions = [
         NotionKind::Cc,
         NotionKind::Pruned,
@@ -229,7 +230,7 @@ fn compare(
             variants,
         };
         print_row(&row);
-        if let Some(file) = &mut csv {
+        if let Some(file) = csv.as_deref_mut() {
             writeln!(file, "{}", csv_row(log, &row))?;
         }
         rows.push(row);
@@ -244,28 +245,114 @@ fn compare(
     Ok(())
 }
 
-fn main() {
-    let args = Args::parse();
-    let path = &args.path;
+/// Whether `path` has an extension the importer reads without extra features
+fn is_log_file(path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    let name = name.to_string_lossy().to_lowercase();
+    let name = name.strip_suffix(".gz").unwrap_or(&name);
+    [".json", ".jsonocel", ".xml", ".xmlocel"]
+        .iter()
+        .any(|ext| name.ends_with(ext))
+}
 
-    // Load OCEL (format inferred from file extension)
-    let locel = SlimLinkedOCEL::import_from_path(path).unwrap_or_else(|e| {
-        eprintln!("error: could not load '{path}': {e}");
-        std::process::exit(1);
-    });
+/// The log files directly in `dir`, sorted by path
+fn log_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut logs = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_file() && is_log_file(&path) {
+            logs.push(path);
+        }
+    }
+    logs.sort();
+    Ok(logs)
+}
 
-    println!("Loaded: {path}");
+/// Run [`compare`] on every log file in `dir`, continuing past logs that fail to load.
+/// Returns the number of those.
+fn compare_dir(
+    dir: &Path,
+    skip: &[NotionKind],
+    variants: bool,
+    mut csv: Option<&mut File>,
+) -> io::Result<usize> {
+    let logs = log_files(dir)
+        .unwrap_or_else(|e| exit_with(format!("could not read '{}': {e}", dir.display())));
+    if logs.is_empty() {
+        eprintln!("warning: no log files in '{}'", dir.display());
+    }
+    let mut failed = Vec::new();
+    for (i, log) in logs.iter().enumerate() {
+        if i > 0 {
+            println!("\n");
+        }
+        match load(log) {
+            Ok(locel) => {
+                let name = log.display().to_string();
+                compare(&locel, &name, skip, variants, csv.as_deref_mut())?;
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                failed.push(log);
+            }
+        }
+    }
+    if !failed.is_empty() {
+        eprintln!("\nFailed to load {} of {} logs:", failed.len(), logs.len());
+        for log in &failed {
+            eprintln!("  {}", log.display());
+        }
+    }
+    Ok(failed.len())
+}
+
+/// Load an OCEL (format inferred from the file extension) and print its size
+fn load(path: &Path) -> Result<SlimLinkedOCEL, String> {
+    let locel = SlimLinkedOCEL::import_from_path(path)
+        .map_err(|e| format!("could not load '{}': {e}", path.display()))?;
+    println!("Loaded: {}", path.display());
     println!("  Events:  {}", locel.get_num_evs());
     println!("  Objects: {}", locel.get_num_obs());
     println!();
+    Ok(locel)
+}
+
+fn exit_with(message: impl Display) -> ! {
+    eprintln!("error: {message}");
+    std::process::exit(1);
+}
+
+fn main() {
+    let args = Args::parse();
+    let path = args.path.as_path();
 
     if let Some(Notion::Compare { skip, variants, csv }) = &args.notion {
-        if let Err(e) = compare(&locel, path, skip, *variants, csv.as_deref()) {
-            eprintln!("error: could not write the CSV file: {e}");
-            std::process::exit(1);
+        let mut csv = csv
+            .as_deref()
+            .map(open_csv)
+            .transpose()
+            .unwrap_or_else(|e| exit_with(format!("could not open the CSV file: {e}")));
+        let n_failed = if path.is_dir() {
+            compare_dir(path, skip, *variants, csv.as_mut())
+        } else {
+            let locel = load(path).unwrap_or_else(|e| exit_with(e));
+            let name = path.display().to_string();
+            compare(&locel, &name, skip, *variants, csv.as_mut()).map(|()| 0)
+        };
+        match n_failed {
+            Ok(0) => {}
+            Ok(_) => std::process::exit(1),
+            Err(e) => exit_with(format!("could not write the CSV file: {e}")),
         }
         return;
     }
+
+    if path.is_dir() {
+        exit_with("only compare accepts a directory");
+    }
+    let locel = load(path).unwrap_or_else(|e| exit_with(e));
 
     // Extract process executions with the chosen case notion
     let executions_start = Instant::now();
