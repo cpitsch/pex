@@ -1,4 +1,5 @@
 pub mod connected_components;
+pub mod stat_founded;
 pub mod divergence;
 pub mod flattening;
 pub mod leading_type;

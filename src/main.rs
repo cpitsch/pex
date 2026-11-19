@@ -11,6 +11,7 @@ use process_mining::core::event_data::object_centric::linked_ocel::{
 };
 use process_mining::core::io::Importable;
 
+use pex::extract::stat_founded::{self, Decision, StatFounded, extract_by_statistical_test};
 use pex::{
     Quality, compute_variants, extract_by_connected_components, extract_by_divergence,
     extract_by_divergence_best, extract_by_flattening, extract_by_leading_type,
@@ -43,6 +44,22 @@ enum Notion {
     Divergence { start_type: Option<String> },
     /// Connected components after pruning E2O edges whose object type diverges on the activity
     Pruned,
+    /// Statistically founded: connected components after cutting the classes of relationships
+    /// that a one-sided equivalence test shows to add negligible dependence
+    Stat {
+        /// Level of Holm's procedure across classes
+        #[arg(long, default_value_t = 0.05)]
+        alpha: f64,
+        /// Tolerated variance inflation, giving the margin (κ - 1) / (m̄ - 1)
+        #[arg(long, default_value_t = 1.1)]
+        kappa: f64,
+        /// A fixed margin instead of the one from kappa
+        #[arg(long)]
+        delta: Option<f64>,
+        /// Seed for sampling pairs in large neighborhoods and strata
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+    },
     /// Run every case notion for every object type and compare their quality
     Compare {
         /// Case notion to leave out; can be repeated
@@ -64,6 +81,7 @@ enum NotionKind {
     Flattening,
     Divergence,
     Pruned,
+    Stat,
 }
 
 impl NotionKind {
@@ -74,6 +92,7 @@ impl NotionKind {
             NotionKind::Flattening => "flattening",
             NotionKind::Divergence => "divergence",
             NotionKind::Pruned => "pruned",
+            NotionKind::Stat => "stat",
         }
     }
 }
@@ -192,11 +211,12 @@ fn compare(
         NotionKind::Pruned,
         NotionKind::Flattening,
         NotionKind::Divergence,
+        NotionKind::Stat,
         NotionKind::Leading,
     ];
     let mut runs: Vec<(NotionKind, Option<&str>)> = Vec::new();
     for notion in notions.into_iter().filter(|n| !skip.contains(n)) {
-        if matches!(notion, NotionKind::Cc | NotionKind::Pruned) {
+        if matches!(notion, NotionKind::Cc | NotionKind::Pruned | NotionKind::Stat) {
             runs.push((notion, None));
         } else {
             runs.extend(locel.get_ob_types().map(|t| (notion, Some(t))));
@@ -210,10 +230,17 @@ fn compare(
         let executions = match (notion, ob_type) {
             (NotionKind::Cc, _) => extract_by_connected_components(locel),
             (NotionKind::Pruned, _) => extract_by_pruned_components(locel),
+            (NotionKind::Stat, _) => {
+                let cfg = stat_founded::Config::default();
+                let result = extract_by_statistical_test(locel, &cfg);
+                // Debug output, on stderr so that the table on stdout stays intact
+                // eprint!("{}", stat_summary(locel, &result, cfg.alpha));
+                result.executions
+            }
             (NotionKind::Leading, Some(t)) => extract_by_leading_type(locel, t),
             (NotionKind::Flattening, Some(t)) => extract_by_flattening(locel, t),
             (NotionKind::Divergence, Some(t)) => extract_by_divergence(locel, t),
-            (_, None) => unreachable!("only cc and pruned run without a type"),
+            (_, None) => unreachable!("only cc, pruned and stat run without a type"),
         };
         let time = start.elapsed();
         let variants = variants.then(|| {
@@ -319,6 +346,111 @@ fn load(path: &Path) -> Result<SlimLinkedOCEL, String> {
     Ok(locel)
 }
 
+/// Counts of classes by outcome, the tested classes sorted by p-value with Holm's thresholds,
+/// and why the untestable classes could not be tested
+fn stat_summary(locel: &SlimLinkedOCEL, result: &StatFounded, alpha: f64) -> String {
+    let types: Vec<&str> = locel.get_ob_types().collect();
+    let count = |d: Decision| result.decisions.iter().filter(|&&x| x == d).count();
+    let rows_of = |c: usize| result.results.iter().filter(move |r| r.class == c);
+    let mut tested: Vec<(usize, f64)> = result
+        .p_values
+        .iter()
+        .enumerate()
+        .filter_map(|(c, p)| p.map(|p| (c, p)))
+        .collect();
+    tested.sort_by(|a, b| a.1.total_cmp(&b.1));
+
+    let mut out = format!(
+        "stat: {} classes: {} structural, {} untestable, {} tested ({} kept, {} cut)\n",
+        result.classes.len(),
+        count(Decision::Structural),
+        count(Decision::Untestable),
+        tested.len(),
+        count(Decision::Kept),
+        count(Decision::Cut),
+    );
+    out += &format!(
+        "stat: {} reference units, {} executions\n",
+        result.reference_units.len(),
+        result.executions.len()
+    );
+    let m = tested.len();
+    for (i, &(c, p)) in tested.iter().enumerate() {
+        let worst = rows_of(c).max_by(|a, b| a.p_value.total_cmp(&b.p_value)).unwrap();
+        out += &format!(
+            "stat:   p {p:.4} (Holm {:.4}) {:<4} {:<50} max at {}: rho {:.4}, delta {:.4}, \
+             se {:.4}, g {}\n",
+            alpha / (m - i) as f64,
+            format!("{:?}", result.decisions[c]),
+            result.classes[c].describe(locel),
+            types[worst.row_type],
+            worst.rho,
+            worst.delta,
+            worst.se,
+            worst.n_groups
+        );
+    }
+    for c in (0..result.classes.len()).filter(|&c| result.decisions[c] == Decision::Untestable) {
+        let why: Vec<String> = rows_of(c)
+            .filter(|r| !r.testable)
+            .map(|r| {
+                let why = if r.n_used_pairs == 0.0 {
+                    "no baseline pairs".to_string()
+                } else if r.t0 == 0.0 {
+                    "T0 = 0".to_string()
+                } else {
+                    format!("g = {}", r.n_groups)
+                };
+                format!("{}: {why}", types[r.row_type])
+            })
+            .collect();
+        let why = if why.is_empty() { "no test pairs".to_string() } else { why.join(", ") };
+        out += &format!(
+            "stat:   untestable {:<50} {why}\n",
+            result.classes[c].describe(locel)
+        );
+    }
+    out
+}
+
+/// Print the decision for every class and the test result for every row type
+fn print_stat(locel: &SlimLinkedOCEL, result: &StatFounded) {
+    let types: Vec<&str> = locel.get_ob_types().collect();
+    let count = |d: Decision| result.decisions.iter().filter(|&&x| x == d).count();
+    println!(
+        "Classes: {} ({} structural, {} untestable, {} kept, {} cut)",
+        result.classes.len(),
+        count(Decision::Structural),
+        count(Decision::Untestable),
+        count(Decision::Kept),
+        count(Decision::Cut)
+    );
+    println!(
+        "{:<55} {:>10} {:>8} | {:<12} {:>6} {:>9} {:>9} {:>5} {:>7} {:>7} {:>7} {:>7}",
+        "class", "decision", "p_c", "row type", "rows", "|P|", "|P*|", "g", "rho", "delta",
+        "se", "p"
+    );
+    for (c, class) in result.classes.iter().enumerate() {
+        let decision = format!("{:?}", result.decisions[c]);
+        let p_c = result.p_values[c].map_or(String::new(), |p| format!("{p:.4}"));
+        let head = format!("{:<55} {decision:>10} {p_c:>8}", class.describe(locel));
+        let rows: Vec<_> = result.results.iter().filter(|r| r.class == c).collect();
+        if rows.is_empty() {
+            println!("{head}");
+        }
+        for (i, r) in rows.into_iter().enumerate() {
+            let head = if i == 0 { &head } else { &" ".repeat(head.chars().count()) };
+            println!(
+                "{head} | {:<12} {:>6} {:>9.0} {:>9.0} {:>5} {:>7.4} {:>7.4} {:>7.4} {:>7.4}",
+                types[r.row_type], r.n_rows, r.n_test_pairs, r.n_used_pairs, r.n_groups, r.rho,
+                r.delta, r.se, r.p_value
+            );
+        }
+    }
+    println!("Reference units: {}", result.reference_units.len());
+    println!("Joining objects: {}\n", result.joining_objects.len());
+}
+
 fn exit_with(message: impl Display) -> ! {
     eprintln!("error: {message}");
     std::process::exit(1);
@@ -370,6 +502,24 @@ fn main() {
             executions
         }
         Some(Notion::Pruned) => extract_by_pruned_components(&locel),
+        Some(Notion::Stat {
+            alpha,
+            kappa,
+            delta,
+            seed,
+        }) => {
+            let cfg = stat_founded::Config {
+                alpha: *alpha,
+                kappa: *kappa,
+                delta: *delta,
+                seed: *seed,
+                ..Default::default()
+            };
+            let result = extract_by_statistical_test(&locel, &cfg);
+            print_stat(&locel, &result);
+            print!("{}", stat_summary(&locel, &result, cfg.alpha));
+            result.executions
+        }
         Some(Notion::Compare { .. }) => unreachable!("handled above"),
     };
     let executions_dur = executions_start.elapsed();
