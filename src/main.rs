@@ -71,6 +71,9 @@ enum Notion {
         /// Also append each result to this CSV file, writing the header if the file is new
         #[arg(long)]
         csv: Option<PathBuf>,
+        /// A fixed margin for stat instead of the one from kappa
+        #[arg(long)]
+        delta: Option<f64>,
     },
 }
 
@@ -199,11 +202,13 @@ fn open_csv(path: &Path) -> io::Result<File> {
 /// result as it finishes, then all of them sorted by total quality. Fast notions run first.
 /// With `variants`, also counts the variants of each result. With `csv`, each result is also
 /// written to that file as soon as it finishes, so an aborted run keeps its finished rows.
+/// `stat` runs with `stat_cfg`.
 fn compare(
     locel: &SlimLinkedOCEL,
     log: &str,
     skip: &[NotionKind],
     variants: bool,
+    stat_cfg: &stat_founded::Config,
     mut csv: Option<&mut File>,
 ) -> io::Result<()> {
     let notions = [
@@ -231,8 +236,8 @@ fn compare(
             (NotionKind::Cc, _) => extract_by_connected_components(locel),
             (NotionKind::Pruned, _) => extract_by_pruned_components(locel),
             (NotionKind::Stat, _) => {
-                let cfg = stat_founded::Config::default();
-                let result = extract_by_statistical_test(locel, &cfg);
+                let cfg = stat_cfg;
+                let result = extract_by_statistical_test(locel, cfg);
                 // Debug output, on stderr so that the table on stdout stays intact
                 // eprint!("{}", stat_summary(locel, &result, cfg.alpha));
                 result.executions
@@ -303,6 +308,7 @@ fn compare_dir(
     dir: &Path,
     skip: &[NotionKind],
     variants: bool,
+    stat_cfg: &stat_founded::Config,
     mut csv: Option<&mut File>,
 ) -> io::Result<usize> {
     let logs = log_files(dir)
@@ -318,7 +324,7 @@ fn compare_dir(
         match load(log) {
             Ok(locel) => {
                 let name = log.display().to_string();
-                compare(&locel, &name, skip, variants, csv.as_deref_mut())?;
+                compare(&locel, &name, skip, variants, stat_cfg, csv.as_deref_mut())?;
             }
             Err(e) => {
                 eprintln!("error: {e}");
@@ -460,18 +466,28 @@ fn main() {
     let args = Args::parse();
     let path = args.path.as_path();
 
-    if let Some(Notion::Compare { skip, variants, csv }) = &args.notion {
+    if let Some(Notion::Compare {
+        skip,
+        variants,
+        csv,
+        delta,
+    }) = &args.notion
+    {
+        let stat_cfg = stat_founded::Config {
+            delta: *delta,
+            ..Default::default()
+        };
         let mut csv = csv
             .as_deref()
             .map(open_csv)
             .transpose()
             .unwrap_or_else(|e| exit_with(format!("could not open the CSV file: {e}")));
         let n_failed = if path.is_dir() {
-            compare_dir(path, skip, *variants, csv.as_mut())
+            compare_dir(path, skip, *variants, &stat_cfg, csv.as_mut())
         } else {
             let locel = load(path).unwrap_or_else(|e| exit_with(e));
             let name = path.display().to_string();
-            compare(&locel, &name, skip, *variants, csv.as_mut()).map(|()| 0)
+            compare(&locel, &name, skip, *variants, &stat_cfg, csv.as_mut()).map(|()| 0)
         };
         match n_failed {
             Ok(0) => {}
