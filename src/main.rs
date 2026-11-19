@@ -15,7 +15,7 @@ use pex::extract::stat_founded::{self, Decision, StatFounded, extract_by_statist
 use pex::{
     Quality, compute_variants, extract_by_connected_components, extract_by_divergence,
     extract_by_divergence_best, extract_by_flattening, extract_by_leading_type,
-    extract_by_pruned_components, quality,
+    extract_by_leading_type_best, extract_by_pruned_components, quality,
 };
 
 /// Extract process executions from an OCEL log, print their quality and group them into variants
@@ -63,8 +63,11 @@ enum Notion {
     /// Run every case notion for every object type and compare their quality
     Compare {
         /// Case notion to leave out; can be repeated
-        #[arg(long, value_enum)]
+        #[arg(long, value_enum, conflicts_with = "only")]
         skip: Vec<NotionKind>,
+        /// Case notion to run, leaving out all others; can be repeated
+        #[arg(long, value_enum)]
+        only: Vec<NotionKind>,
         /// Also count variants (slow and memory-heavy for leading type)
         #[arg(long)]
         variants: bool,
@@ -81,19 +84,37 @@ enum Notion {
 enum NotionKind {
     Cc,
     Leading,
+    /// Leading type with the leading type of the best total quality
+    LeadingBest,
     Flattening,
     Divergence,
+    /// Divergence with the start type of the best total quality
+    DivergenceBest,
     Pruned,
     Stat,
 }
 
 impl NotionKind {
+    /// The order in which compare runs them
+    const COMPARE_ORDER: [NotionKind; 8] = [
+        NotionKind::Cc,
+        NotionKind::Pruned,
+        NotionKind::Flattening,
+        NotionKind::Divergence,
+        NotionKind::DivergenceBest,
+        NotionKind::Stat,
+        NotionKind::Leading,
+        NotionKind::LeadingBest,
+    ];
+
     fn name(self) -> &'static str {
         match self {
             NotionKind::Cc => "cc",
             NotionKind::Leading => "leading",
+            NotionKind::LeadingBest => "leading-best",
             NotionKind::Flattening => "flattening",
             NotionKind::Divergence => "divergence",
+            NotionKind::DivergenceBest => "divergence-best",
             NotionKind::Pruned => "pruned",
             NotionKind::Stat => "stat",
         }
@@ -119,7 +140,7 @@ struct Row<'a> {
 
 fn print_header(variants: bool) {
     let mut line = format!(
-        "{:<11} {:<12} {:>10} {:>11} {:>7} {:>7} {:>7} {:>10} {:>7} {:>10}",
+        "{:<15} {:<12} {:>10} {:>11} {:>7} {:>7} {:>7} {:>10} {:>7} {:>10}",
         "notion", "type", "executions", "correctness", "objects", "events", "e2o", "simplicity",
         "total", "time"
     );
@@ -132,7 +153,7 @@ fn print_header(variants: bool) {
 fn print_row(row: &Row) {
     let q = &row.quality;
     let mut line = format!(
-        "{:<11} {:<12} {:>10} {:>11.3} {:>7.3} {:>7.3} {:>7.3} {:>10.3} {:>7.3} {:>10}",
+        "{:<15} {:<12} {:>10} {:>11.3} {:>7.3} {:>7.3} {:>7.3} {:>10.3} {:>7.3} {:>10}",
         row.notion.name(),
         row.ob_type.unwrap_or("-"),
         row.n_executions,
@@ -198,30 +219,22 @@ fn open_csv(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-/// Run every notion not in `skip` for every object type (cc and pruned once), printing each
-/// result as it finishes, then all of them sorted by total quality. Fast notions run first.
-/// With `variants`, also counts the variants of each result. With `csv`, each result is also
-/// written to that file as soon as it finishes, so an aborted run keeps its finished rows.
-/// `stat` runs with `stat_cfg`.
+/// Run the `notions` for every object type (cc, pruned, stat and the best ones once), printing
+/// each result as it finishes, then all of them sorted by total quality. With `variants`, also
+/// counts the variants of each result. With `csv`, each result is also written to that file as
+/// soon as it finishes, so an aborted run keeps its finished rows. `stat` runs with `stat_cfg`.
 fn compare(
     locel: &SlimLinkedOCEL,
     log: &str,
-    skip: &[NotionKind],
+    notions: &[NotionKind],
     variants: bool,
     stat_cfg: &stat_founded::Config,
     mut csv: Option<&mut File>,
 ) -> io::Result<()> {
-    let notions = [
-        NotionKind::Cc,
-        NotionKind::Pruned,
-        NotionKind::Flattening,
-        NotionKind::Divergence,
-        NotionKind::Stat,
-        NotionKind::Leading,
-    ];
+    use NotionKind::*;
     let mut runs: Vec<(NotionKind, Option<&str>)> = Vec::new();
-    for notion in notions.into_iter().filter(|n| !skip.contains(n)) {
-        if matches!(notion, NotionKind::Cc | NotionKind::Pruned | NotionKind::Stat) {
+    for &notion in notions {
+        if matches!(notion, Cc | Pruned | Stat | LeadingBest | DivergenceBest) {
             runs.push((notion, None));
         } else {
             runs.extend(locel.get_ob_types().map(|t| (notion, Some(t))));
@@ -232,20 +245,33 @@ fn compare(
     let mut rows = Vec::with_capacity(runs.len());
     for (notion, ob_type) in runs {
         let start = Instant::now();
-        let executions = match (notion, ob_type) {
-            (NotionKind::Cc, _) => extract_by_connected_components(locel),
-            (NotionKind::Pruned, _) => extract_by_pruned_components(locel),
-            (NotionKind::Stat, _) => {
-                let cfg = stat_cfg;
-                let result = extract_by_statistical_test(locel, cfg);
+        // The best notions return the chosen type and the quality they computed to choose it;
+        // their time includes extracting and evaluating every type
+        let (ob_type, executions, q) = match (notion, ob_type) {
+            (Cc, _) => (None, extract_by_connected_components(locel), None),
+            (Pruned, _) => (None, extract_by_pruned_components(locel), None),
+            (Stat, _) => {
+                let result = extract_by_statistical_test(locel, stat_cfg);
                 // Debug output, on stderr so that the table on stdout stays intact
-                // eprint!("{}", stat_summary(locel, &result, cfg.alpha));
-                result.executions
+                // eprint!("{}", stat_summary(locel, &result, stat_cfg.alpha));
+                (None, result.executions, None)
             }
-            (NotionKind::Leading, Some(t)) => extract_by_leading_type(locel, t),
-            (NotionKind::Flattening, Some(t)) => extract_by_flattening(locel, t),
-            (NotionKind::Divergence, Some(t)) => extract_by_divergence(locel, t),
-            (_, None) => unreachable!("only cc, pruned and stat run without a type"),
+            (LeadingBest | DivergenceBest, _) => {
+                let best = if notion == LeadingBest {
+                    extract_by_leading_type_best(locel)
+                } else {
+                    extract_by_divergence_best(locel)
+                };
+                // No row for a log without object types, like the per-type notions
+                let Some((t, q, executions)) = best else {
+                    continue;
+                };
+                (Some(t), executions, Some(q))
+            }
+            (Leading, Some(t)) => (Some(t), extract_by_leading_type(locel, t), None),
+            (Flattening, Some(t)) => (Some(t), extract_by_flattening(locel, t), None),
+            (Divergence, Some(t)) => (Some(t), extract_by_divergence(locel, t), None),
+            (_, None) => unreachable!("only cc, pruned, stat and the best ones run without a type"),
         };
         let time = start.elapsed();
         let variants = variants.then(|| {
@@ -257,7 +283,7 @@ fn compare(
             notion,
             ob_type,
             n_executions: executions.len(),
-            quality: quality(&executions, locel),
+            quality: q.unwrap_or_else(|| quality(&executions, locel)),
             time,
             variants,
         };
@@ -306,7 +332,7 @@ fn log_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
 /// Returns the number of those.
 fn compare_dir(
     dir: &Path,
-    skip: &[NotionKind],
+    notions: &[NotionKind],
     variants: bool,
     stat_cfg: &stat_founded::Config,
     mut csv: Option<&mut File>,
@@ -324,7 +350,7 @@ fn compare_dir(
         match load(log) {
             Ok(locel) => {
                 let name = log.display().to_string();
-                compare(&locel, &name, skip, variants, stat_cfg, csv.as_deref_mut())?;
+                compare(&locel, &name, notions, variants, stat_cfg, csv.as_deref_mut())?;
             }
             Err(e) => {
                 eprintln!("error: {e}");
@@ -468,11 +494,17 @@ fn main() {
 
     if let Some(Notion::Compare {
         skip,
+        only,
         variants,
         csv,
         delta,
     }) = &args.notion
     {
+        // In the order compare runs them: fast notions first
+        let notions: Vec<NotionKind> = NotionKind::COMPARE_ORDER
+            .into_iter()
+            .filter(|n| if only.is_empty() { !skip.contains(n) } else { only.contains(n) })
+            .collect();
         let stat_cfg = stat_founded::Config {
             delta: *delta,
             ..Default::default()
@@ -483,11 +515,11 @@ fn main() {
             .transpose()
             .unwrap_or_else(|e| exit_with(format!("could not open the CSV file: {e}")));
         let n_failed = if path.is_dir() {
-            compare_dir(path, skip, *variants, &stat_cfg, csv.as_mut())
+            compare_dir(path, &notions, *variants, &stat_cfg, csv.as_mut())
         } else {
             let locel = load(path).unwrap_or_else(|e| exit_with(e));
             let name = path.display().to_string();
-            compare(&locel, &name, skip, *variants, &stat_cfg, csv.as_mut()).map(|()| 0)
+            compare(&locel, &name, &notions, *variants, &stat_cfg, csv.as_mut()).map(|()| 0)
         };
         match n_failed {
             Ok(0) => {}

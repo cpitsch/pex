@@ -200,9 +200,19 @@ pub fn extract_by_pruned_components(locel: &SlimLinkedOCEL) -> Vec<ProcessExecut
 pub fn extract_by_divergence_best(
     locel: &SlimLinkedOCEL,
 ) -> Option<(&str, Quality, Vec<ProcessExecution>)> {
+    best_by_quality(locel, extract_by_divergence)
+}
+
+/// Run `extract` for every object type and return the type whose executions have the highest
+/// total [`quality`], with that quality and those executions. Ties go to the first type; `None`
+/// if the log has no object types.
+pub(crate) fn best_by_quality(
+    locel: &SlimLinkedOCEL,
+    extract: impl Fn(&SlimLinkedOCEL, &str) -> Vec<ProcessExecution>,
+) -> Option<(&str, Quality, Vec<ProcessExecution>)> {
     let mut best: Option<(&str, Quality, Vec<ProcessExecution>)> = None;
     for ob_type in locel.get_ob_types() {
-        let execs = extract_by_divergence(locel, ob_type);
+        let execs = extract(locel, ob_type);
         let q = quality(&execs, locel);
         if best.as_ref().is_none_or(|(_, best_q, _)| q.total > best_q.total) {
             best = Some((ob_type, q, execs));

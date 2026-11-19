@@ -10,4 +10,4 @@ pub use divergence::{
     quality,
 };
 pub use flattening::extract_by_flattening;
-pub use leading_type::extract_by_leading_type;
+pub use leading_type::{extract_by_leading_type, extract_by_leading_type_best};

@@ -12,6 +12,7 @@ use process_mining::core::event_data::object_centric::linked_ocel::{
 };
 
 use super::connected_components::UnionFind;
+use super::divergence::{Quality, best_by_quality};
 use crate::execution::ProcessExecution;
 
 /// Extract process executions using the leading-type approach.
@@ -136,6 +137,16 @@ pub fn extract_by_leading_type(locel: &SlimLinkedOCEL, leading_type: &str) -> Ve
         .collect()
 }
 
+/// Run [`extract_by_leading_type`] for every object type and return the leading type whose
+/// executions have the highest total [`quality`](super::quality), with that quality and those
+/// executions, as van Detten et al. do for their advanced notion. Ties go to the first type;
+/// `None` if the log has no object types.
+pub fn extract_by_leading_type_best(
+    locel: &SlimLinkedOCEL,
+) -> Option<(&str, Quality, Vec<ProcessExecution>)> {
+    best_by_quality(locel, extract_by_leading_type)
+}
+
 #[cfg(test)]
 mod tests {
     use process_mining::core::chrono;
@@ -223,5 +234,17 @@ mod tests {
         .into();
         let execs = extract_by_leading_type(&locel, "nonexistent");
         assert!(execs.is_empty());
+    }
+
+    #[test]
+    fn leading_type_best_has_highest_total() {
+        let locel = crate::fixtures::loan_log();
+        let (best_type, q, execs) = extract_by_leading_type_best(&locel).unwrap();
+        assert_eq!(execs, extract_by_leading_type(&locel, best_type));
+        assert_eq!(q, super::super::quality(&execs, &locel));
+        for ob_type in locel.get_ob_types() {
+            let other = super::super::quality(&extract_by_leading_type(&locel, ob_type), &locel);
+            assert!(other.total <= q.total, "{ob_type} beats {best_type}");
+        }
     }
 }
