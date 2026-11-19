@@ -30,10 +30,12 @@ pub use classes::ConnectionClass;
 pub use equivalence::TestResult;
 pub use student_t::student_t_cdf;
 
+use rayon::prelude::*;
+
 use super::connected_components::UnionFind;
 use crate::execution::ProcessExecution;
 use classes::{ConnectionClasses, is_structural, ix, neighborhoods};
-use equivalence::{Context, test_class};
+use equivalence::{Context, row_types, test_class};
 use traces::Traces;
 
 /// Parameters of [`extract_by_statistical_test`]
@@ -151,20 +153,30 @@ pub fn extract_by_statistical_test(locel: &SlimLinkedOCEL, cfg: &Config) -> Stat
         units_of: &units_of,
         links: &links,
     };
-    let mut traces = Traces::of(locel);
-    let mut results = Vec::new();
+    // One test per tested class and row type, in parallel. Each test seeds its own sampling, so
+    // the results do not depend on the scheduling; each worker memoizes its own distances.
+    let traces = Traces::of(locel);
+    let tests: Vec<(usize, usize)> = (0..classes.len())
+        .filter(|&c| !structural[c])
+        .flat_map(|c| row_types(&ctx, &nbs[c]).into_iter().map(move |t| (c, t)))
+        .collect();
+    let results: Vec<TestResult> = tests
+        .par_iter()
+        .map_init(
+            || traces.distances(),
+            |dist, &(c, t)| test_class(&ctx, dist, c, t, &nbs[c]),
+        )
+        .flatten_iter()
+        .collect();
+
+    // Intersection-union: the largest p-value over the row types, only if all of them were
+    // tested
     let mut p_values = vec![None; classes.len()];
-    for c in 0..classes.len() {
-        if structural[c] {
-            continue;
-        }
-        let class_results = test_class(&ctx, &mut traces, c, &nbs[c]);
-        // Intersection-union: the largest p-value over the row types, only if all of them were
-        // tested
-        if !class_results.is_empty() && class_results.iter().all(|r| r.testable) {
+    for class_results in results.chunk_by(|a, b| a.class == b.class) {
+        if class_results.iter().all(|r| r.testable) {
+            let c = class_results[0].class;
             p_values[c] = class_results.iter().map(|r| r.p_value).reduce(f64::max);
         }
-        results.extend(class_results);
     }
 
     // Holm's procedure over the tested classes only

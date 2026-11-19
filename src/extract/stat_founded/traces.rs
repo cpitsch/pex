@@ -7,10 +7,15 @@ use process_mining::core::event_data::object_centric::linked_ocel::{
     slim_linked_ocel::{ObjectIndex, SlimLinkedOCEL},
 };
 
-/// The trace of every object, deduplicated, with memoized distances between distinct traces
+/// The trace of every object, deduplicated
 pub(crate) struct Traces {
     trace_of: Vec<u32>,
     traces: Vec<Vec<usize>>,
+}
+
+/// Distances between traces, memoized per instance so that parallel workers each have their own
+pub(crate) struct Distances<'a> {
+    traces: &'a Traces,
     memo: HashMap<(u32, u32), f64>,
 }
 
@@ -36,23 +41,29 @@ impl Traces {
             });
             trace_of.push(id);
         }
-        Traces {
-            trace_of,
-            traces,
+        Traces { trace_of, traces }
+    }
+
+    /// A distance function with an empty memo
+    pub fn distances(&self) -> Distances<'_> {
+        Distances {
+            traces: self,
             memo: HashMap::new(),
         }
     }
+}
 
+impl Distances<'_> {
     /// `d(σ(x), σ(y))`: Levenshtein distance divided by the length of the longer trace
     pub fn distance(&mut self, x: ObjectIndex, y: ObjectIndex) -> f64 {
         let (a, b) = (
-            self.trace_of[x.into_inner() as usize],
-            self.trace_of[y.into_inner() as usize],
+            self.traces.trace_of[x.into_inner() as usize],
+            self.traces.trace_of[y.into_inner() as usize],
         );
         if a == b {
             return 0.0;
         }
-        let traces = &self.traces;
+        let traces = &self.traces.traces;
         *self
             .memo
             .entry((a.min(b), a.max(b)))

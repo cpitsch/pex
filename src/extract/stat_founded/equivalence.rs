@@ -11,7 +11,7 @@ use super::{
     Config,
     classes::{Neighborhood, ix},
     student_t::student_t_cdf,
-    traces::Traces,
+    traces::Distances,
 };
 
 /// The result of testing a class `c` for one row type `τ` with test pairs
@@ -178,44 +178,48 @@ impl Sums {
     }
 }
 
-/// Test `class` (with neighborhoods `nbs`) once for every row type with test pairs
-pub(crate) fn test_class(
-    ctx: &Context,
-    traces: &mut Traces,
-    class: usize,
-    nbs: &[Neighborhood],
-) -> Vec<TestResult> {
-    let locel = ctx.locel;
-    let has_unit = |x: ObjectIndex| !ctx.units_of[ix(x)].is_empty();
+fn has_unit(ctx: &Context, x: ObjectIndex) -> bool {
+    !ctx.units_of[ix(x)].is_empty()
+}
+
+/// The row types of a class with neighborhoods `nbs`: the types of its members with a unit,
+/// ascending
+pub(crate) fn row_types(ctx: &Context, nbs: &[Neighborhood]) -> Vec<usize> {
     let row_types: BTreeSet<usize> = nbs
         .iter()
         .flat_map(|nb| &nb.members)
-        .filter(|&&x| has_unit(x))
-        .map(|x| x.get_ob(locel).object_type)
+        .filter(|&&x| has_unit(ctx, x))
+        .map(|x| x.get_ob(ctx.locel).object_type)
         .collect();
-    row_types
-        .into_iter()
-        .filter_map(|row_type| {
-            let rows: Vec<Vec<ObjectIndex>> = nbs
+    row_types.into_iter().collect()
+}
+
+/// Test `class` (with neighborhoods `nbs`) for `row_type`; `None` if there are no test pairs
+pub(crate) fn test_class(
+    ctx: &Context,
+    dist: &mut Distances,
+    class: usize,
+    row_type: usize,
+    nbs: &[Neighborhood],
+) -> Option<TestResult> {
+    let rows: Vec<Vec<ObjectIndex>> = nbs
+        .iter()
+        .map(|nb| {
+            nb.members
                 .iter()
-                .map(|nb| {
-                    nb.members
-                        .iter()
-                        .copied()
-                        .filter(|&x| has_unit(x) && x.get_ob(locel).object_type == row_type)
-                        .collect()
-                })
-                .collect();
-            test_row_type(ctx, traces, class, row_type, nbs, &rows)
+                .copied()
+                .filter(|&x| has_unit(ctx, x) && x.get_ob(ctx.locel).object_type == row_type)
+                .collect()
         })
-        .collect()
+        .collect();
+    test_row_type(ctx, dist, class, row_type, nbs, &rows)
 }
 
 /// Test `class` for `row_type`; `rows[k]` are the rows in `nbs[k]`. `None` if there are no test
 /// pairs.
 fn test_row_type(
     ctx: &Context,
-    traces: &mut Traces,
+    dist: &mut Distances,
     class: usize,
     row_type: usize,
     nbs: &[Neighborhood],
@@ -278,7 +282,7 @@ fn test_row_type(
                 x,
                 y,
                 weight,
-                d: traces.distance(x, y),
+                d: dist.distance(x, y),
                 cell: pair_cell,
             });
         }
@@ -320,7 +324,7 @@ fn test_row_type(
                     x,
                     y,
                     weight: 1.0,
-                    d: traces.distance(x, y),
+                    d: dist.distance(x, y),
                     cell: pair_cell,
                 });
             }
