@@ -12,10 +12,19 @@
 //!    of the same strata? One-sided equivalence test against the margin
 //!    `δ = (κ - 1) / (m̄ - 1)`, jackknife standard error over the linking objects, Student's t.
 //! 4. A class's p-value is the largest over its row types; Holm's procedure across classes; the
-//!    rejected classes are cut.
+//!    rejected classes are cut. An object of the class that links every object of a row type
+//!    adds the same dependence to all its pairs, which cancels out of comparisons: it does not
+//!    count as a link between them, and the row type is tested on the other objects only. If
+//!    there are none, the row type abstains; a class for which every row type abstains is cut
+//!    without a test.
+//!
+//! Optionally, redundant E2O relationships are dropped as connections first (see
+//! [`preprocess`]); traces, reference units and the objects of executions still come from all
+//! relationships.
 
 mod classes;
 mod equivalence;
+mod preprocess;
 mod student_t;
 #[cfg(test)]
 mod tests;
@@ -28,6 +37,7 @@ use process_mining::core::event_data::object_centric::linked_ocel::{
 
 pub use classes::ConnectionClass;
 pub use equivalence::TestResult;
+pub use preprocess::DroppedCell;
 pub use student_t::student_t_cdf;
 
 use rayon::prelude::*;
@@ -56,6 +66,12 @@ pub struct Config {
     pub max_baseline_pairs_per_cell: usize,
     /// Seed for the sampling
     pub seed: u64,
+    /// Only objects in a single reference unit are rows; objects spanning several units link
+    /// units rather than being one
+    pub single_unit_rows: bool,
+    /// Drop the E2O relationships of cells that recorded O2O relationships recompute, as
+    /// connections (see [`preprocess`])
+    pub drop_implied: bool,
 }
 
 impl Default for Config {
@@ -68,6 +84,8 @@ impl Default for Config {
             max_pairs_per_neighborhood: 10_000,
             max_baseline_pairs_per_cell: 10_000,
             seed: 0,
+            single_unit_rows: false,
+            drop_implied: false,
         }
     }
 }
@@ -77,14 +95,19 @@ impl Default for Config {
 pub enum Decision {
     /// Every pair it links shares an event: kept without a test
     Structural,
-    /// Not structural, but some row type has no testable result (no test pairs, no baseline
-    /// pairs, too few linking objects or `T_0 = 0`): kept without a test and left out of Holm's
-    /// procedure, since it could not be cut anyway
+    /// Not structural, but some row type that does not abstain has no testable result (no test
+    /// pairs, no baseline pairs, too few linking objects or `T_0 = 0`): kept without a test and
+    /// left out of Holm's procedure, since it could not be cut anyway
     Untestable,
     /// Tested, effect not shown to be negligible: kept
     Kept,
     /// Tested, effect shown to be negligible: cut
     Cut,
+    /// Not structural, and every type it links abstains (see [`TestResult::implied`]): every pair
+    /// of objects of the same type that the class links is linked through a universal object
+    /// only. The class adds the same dependence to every pair it links, which cancels out of
+    /// comparisons. Cut without a test and left out of Holm's procedure.
+    Context,
 }
 
 /// The result of [`extract_by_statistical_test`]
@@ -106,19 +129,34 @@ pub struct StatFounded {
     /// Objects with a relationship of a tested class that was kept: the objects that join
     /// reference units into executions
     pub joining_objects: Vec<ObjectIndex>,
+    /// The cells whose E2O relationships were dropped as connections before testing
+    pub dropped: Vec<DroppedCell>,
 }
 
 /// Extract statistically founded process executions from `locel` (see the module docs)
-pub fn extract_by_statistical_test(locel: &SlimLinkedOCEL, cfg: &Config) -> StatFounded {
+pub fn extract_by_statistical_test(input: &SlimLinkedOCEL, cfg: &Config) -> StatFounded {
+    // Observations (which events an object takes part in) always come from the input log
+    let events_of: Vec<Vec<EventIndex>> = input
+        .get_all_obs()
+        .map(|ob| ob.get_e2o_rev(input).copied().collect())
+        .collect();
+    // Connections come from `locel`: the input log, or the same events and objects with the same
+    // indices and fewer E2O relationships
+    let (pruned, dropped) = if cfg.drop_implied {
+        let classes = ConnectionClasses::of(input);
+        let nbs = neighborhoods(input, &classes);
+        let structural: Vec<bool> = nbs.iter().map(|n| is_structural(n, &events_of)).collect();
+        let p = preprocess::drop_implied(input, &classes, &structural);
+        (Some(p.log), p.dropped)
+    } else {
+        (None, Vec::new())
+    };
+    let locel = pruned.as_ref().unwrap_or(input);
     let classes = ConnectionClasses::of(locel);
     let nbs = neighborhoods(locel, &classes);
-    let events_of: Vec<Vec<EventIndex>> = locel
-        .get_all_obs()
-        .map(|ob| ob.get_e2o_rev(locel).copied().collect())
-        .collect();
     let structural: Vec<bool> = nbs.iter().map(|n| is_structural(n, &events_of)).collect();
 
-    let (reference_units, unit_of_event) = components(locel, &classes, &structural);
+    let (reference_units, unit_of_event) = components(locel, input, &classes, &structural);
     let units_of: Vec<Vec<u32>> = events_of
         .iter()
         .map(|evs| {
@@ -132,14 +170,69 @@ pub fn extract_by_statistical_test(locel: &SlimLinkedOCEL, cfg: &Config) -> Stat
             units
         })
         .collect();
+    // Rows: objects with a unit (with `single_unit_rows`, exactly one). `universal[c]`: the
+    // (neighborhood, type τ) where the neighborhood holds every row of type τ. `implied[c][τ]`: some neighborhood of `c` is universal for τ, and every
+    // other one holds fewer than two objects of τ, so that nothing is left to test.
+    let n_types = locel.get_ob_types().count();
+    let type_of = |x: ObjectIndex| x.get_ob(locel).object_type;
+    let is_row: Vec<bool> = units_of
+        .iter()
+        .map(|u| !u.is_empty() && (!cfg.single_unit_rows || u.len() == 1))
+        .collect();
+    let mut n_rows = vec![0; n_types];
+    for ob in locel.get_all_obs().filter(|&ob| is_row[ix(ob)]) {
+        n_rows[type_of(ob)] += 1;
+    }
+    let mut universal: Vec<Vec<(usize, usize)>> = vec![Vec::new(); classes.len()];
+    let mut implied = vec![vec![false; n_types]; classes.len()];
+    // `linked_otherwise[c]`: some neighborhood of `c` that is not universal for a type τ holds
+    // two objects of τ, rows or not. Then `c` links objects that the universal ones do not
+    // account for, and it cannot be a context class.
+    let mut linked_otherwise = vec![false; classes.len()];
+    for (c, nbs) in nbs.iter().enumerate() {
+        if structural[c] {
+            continue;
+        }
+        let mut rest = vec![false; n_types];
+        for (k, nb) in nbs.iter().enumerate() {
+            let mut count = vec![0; n_types];
+            let mut count_all = vec![0; n_types];
+            for &x in &nb.members {
+                count_all[type_of(x)] += 1;
+                if is_row[ix(x)] {
+                    count[type_of(x)] += 1;
+                }
+            }
+            for t in 0..n_types {
+                if n_rows[t] >= 2 && count[t] == n_rows[t] {
+                    universal[c].push((k, t));
+                } else {
+                    if count[t] >= 2 {
+                        rest[t] = true;
+                    }
+                    if count_all[t] >= 2 {
+                        linked_otherwise[c] = true;
+                    }
+                }
+            }
+        }
+        for t in 0..n_types {
+            implied[c][t] = !rest[t] && universal[c].iter().any(|&(_, u)| u == t);
+        }
+    }
+
+    // A universal neighborhood links all pairs of its type alike, so it does not count as a link
+    // between them: that would leave no baseline pairs for the other classes
     let mut links: Vec<Vec<(u32, u32)>> = vec![Vec::new(); locel.get_num_obs()];
     for (c, nbs) in nbs.iter().enumerate() {
         if structural[c] {
             continue;
         }
-        for nb in nbs {
+        for (k, nb) in nbs.iter().enumerate() {
             for &x in &nb.members {
-                links[ix(x)].push((c as u32, nb.center.into_inner()));
+                if !universal[c].contains(&(k, type_of(x))) {
+                    links[ix(x)].push((c as u32, nb.center.into_inner()));
+                }
             }
         }
     }
@@ -152,10 +245,14 @@ pub fn extract_by_statistical_test(locel: &SlimLinkedOCEL, cfg: &Config) -> Stat
         cfg,
         units_of: &units_of,
         links: &links,
+        is_row: &is_row,
+        n_rows: &n_rows,
+        universal: &universal,
+        implied: &implied,
     };
     // One test per tested class and row type, in parallel. Each test seeds its own sampling, so
     // the results do not depend on the scheduling; each worker memoizes its own distances.
-    let traces = Traces::of(locel);
+    let traces = Traces::of(input);
     let tests: Vec<(usize, usize)> = (0..classes.len())
         .filter(|&c| !structural[c])
         .flat_map(|c| row_types(&ctx, &nbs[c]).into_iter().map(move |t| (c, t)))
@@ -169,13 +266,17 @@ pub fn extract_by_statistical_test(locel: &SlimLinkedOCEL, cfg: &Config) -> Stat
         .flatten_iter()
         .collect();
 
-    // Intersection-union: the largest p-value over the row types, only if all of them were
-    // tested
+    // Intersection-union: the largest p-value over the row types that do not abstain, only if
+    // all of them were tested
     let mut p_values = vec![None; classes.len()];
+    let mut context = vec![false; classes.len()];
     for class_results in results.chunk_by(|a, b| a.class == b.class) {
-        if class_results.iter().all(|r| r.testable) {
-            let c = class_results[0].class;
-            p_values[c] = class_results.iter().map(|r| r.p_value).reduce(f64::max);
+        let c = class_results[0].class;
+        let voting: Vec<&TestResult> = class_results.iter().filter(|r| !r.implied).collect();
+        if voting.is_empty() && !linked_otherwise[c] {
+            context[c] = true;
+        } else if voting.iter().all(|r| r.testable) {
+            p_values[c] = voting.iter().map(|r| r.p_value).reduce(f64::max);
         }
     }
 
@@ -184,13 +285,14 @@ pub fn extract_by_statistical_test(locel: &SlimLinkedOCEL, cfg: &Config) -> Stat
     let decisions: Vec<Decision> = (0..classes.len())
         .map(|c| match (structural[c], p_values[c], cut[c]) {
             (true, _, _) => Decision::Structural,
+            (false, None, _) if context[c] => Decision::Context,
             (false, None, _) => Decision::Untestable,
             (false, Some(_), true) => Decision::Cut,
             (false, Some(_), false) => Decision::Kept,
         })
         .collect();
-    let kept: Vec<bool> = cut.iter().map(|&cut| !cut).collect();
-    let (executions, _) = components(locel, &classes, &kept);
+    let kept: Vec<bool> = (0..classes.len()).map(|c| !cut[c] && !context[c]).collect();
+    let (executions, _) = components(locel, input, &classes, &kept);
 
     let joins = |c: usize| matches!(decisions[c], Decision::Untestable | Decision::Kept);
     let mut joining_objects: Vec<ObjectIndex> = Vec::new();
@@ -223,6 +325,7 @@ pub fn extract_by_statistical_test(locel: &SlimLinkedOCEL, cfg: &Config) -> Stat
         reference_units,
         executions,
         joining_objects,
+        dropped,
     }
 }
 
@@ -249,10 +352,12 @@ const NO_UNIT: u32 = u32::MAX;
 
 /// The executions of the log graph restricted to the classes with `keep[c]` (method,
 /// Definition "Connected-Component Executions"): per connected component with an event, its
-/// events and all their objects. Also returns the execution of every event (`NO_UNIT` for
-/// events without objects, which are dropped). Executions are numbered by their first event.
+/// events and all their objects in `members` (the input log, of which `locel` may have fewer E2O
+/// relationships). Also returns the execution of every event (`NO_UNIT` for events without
+/// objects in `members`, which are dropped). Executions are numbered by their first event.
 fn components(
     locel: &SlimLinkedOCEL,
+    members: &SlimLinkedOCEL,
     classes: &ConnectionClasses,
     keep: &[bool],
 ) -> (Vec<ProcessExecution>, Vec<u32>) {
@@ -282,7 +387,7 @@ fn components(
     let mut execution_of_event = vec![NO_UNIT; locel.get_num_evs()];
     let mut parts: Vec<(Vec<ObjectIndex>, Vec<EventIndex>)> = Vec::new();
     for ev in locel.get_all_evs() {
-        if ev.get_e2o(locel).next().is_none() {
+        if ev.get_e2o(members).next().is_none() {
             continue;
         }
         let root = uf.find(ev_node(ev));
@@ -294,7 +399,7 @@ fn components(
         execution_of_event[ev.into_inner() as usize] = e;
         let (objects, events) = &mut parts[e as usize];
         events.push(ev);
-        objects.extend(ev.get_e2o(locel).copied());
+        objects.extend(ev.get_e2o(members).copied());
     }
     let executions = parts
         .into_iter()

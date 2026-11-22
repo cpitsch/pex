@@ -47,6 +47,12 @@ pub struct TestResult {
     pub p_value: f64,
     /// Whether `P*` is non-empty, `g >= min_groups` and every jackknife replicate is defined
     pub testable: bool,
+    /// Whether every object of `c` that links two objects of type `τ` links every object of `τ`
+    /// that can be a row. Each of them adds the same dependence to every pair of rows, which
+    /// cancels out of comparisons between them, so `τ` abstains from the decision about `c` and
+    /// is not tested. (Universal objects beside others are left out of the test of `τ`, which
+    /// then covers the others only.)
+    pub implied: bool,
 }
 
 /// What the test of every class needs about the log
@@ -56,8 +62,19 @@ pub(crate) struct Context<'a> {
     /// `u_L(x)` for every object, sorted
     pub units_of: &'a [Vec<u32>],
     /// For every object, the (class, center) of every neighborhood of a tested class that
-    /// contains it, sorted. Two objects are linked via a tested class iff their lists intersect.
+    /// contains it, sorted, without the neighborhoods universal for its type. Two objects are
+    /// linked via a tested class iff their lists intersect.
     pub links: &'a [Vec<(u32, u32)>],
+    /// Whether each object can be a row: it has a unit (with
+    /// [`Config::single_unit_rows`], exactly one)
+    pub is_row: &'a [bool],
+    /// For every object type, its objects that can be rows
+    pub n_rows: &'a [usize],
+    /// Per class, the (neighborhood, type `τ`) where the neighborhood holds every object of `τ`
+    /// that can be a row
+    pub universal: &'a [Vec<(usize, usize)>],
+    /// `implied[c][τ]`: see [`TestResult::implied`]
+    pub implied: &'a [Vec<bool>],
 }
 
 impl Context<'_> {
@@ -178,8 +195,8 @@ impl Sums {
     }
 }
 
-fn has_unit(ctx: &Context, x: ObjectIndex) -> bool {
-    !ctx.units_of[ix(x)].is_empty()
+fn is_row(ctx: &Context, x: ObjectIndex) -> bool {
+    ctx.is_row[ix(x)]
 }
 
 /// The row types of a class with neighborhoods `nbs`: the types of its members with a unit,
@@ -188,13 +205,14 @@ pub(crate) fn row_types(ctx: &Context, nbs: &[Neighborhood]) -> Vec<usize> {
     let row_types: BTreeSet<usize> = nbs
         .iter()
         .flat_map(|nb| &nb.members)
-        .filter(|&&x| has_unit(ctx, x))
+        .filter(|&&x| is_row(ctx, x))
         .map(|x| x.get_ob(ctx.locel).object_type)
         .collect();
     row_types.into_iter().collect()
 }
 
-/// Test `class` (with neighborhoods `nbs`) for `row_type`; `None` if there are no test pairs
+/// Test `class` (with neighborhoods `nbs`) for `row_type`; `None` if there are no test pairs.
+/// An implied row type is not tested.
 pub(crate) fn test_class(
     ctx: &Context,
     dist: &mut Distances,
@@ -202,13 +220,39 @@ pub(crate) fn test_class(
     row_type: usize,
     nbs: &[Neighborhood],
 ) -> Option<TestResult> {
+    if ctx.implied[class][row_type] {
+        let n = ctx.n_rows[row_type];
+        return Some(TestResult {
+            class,
+            row_type,
+            n_rows: n,
+            n_test_pairs: (n * (n - 1) / 2) as f64,
+            n_used_pairs: 0.0,
+            n_baseline_pairs: 0,
+            n_groups: 0,
+            t: f64::NAN,
+            t0: f64::NAN,
+            rho: f64::NAN,
+            m_bar: f64::NAN,
+            delta: f64::NAN,
+            se: f64::NAN,
+            p_value: 1.0,
+            testable: false,
+            implied: true,
+        });
+    }
+    // Universal neighborhoods link no rows, as in `links`
     let rows: Vec<Vec<ObjectIndex>> = nbs
         .iter()
-        .map(|nb| {
+        .enumerate()
+        .map(|(k, nb)| {
+            if ctx.universal[class].contains(&(k, row_type)) {
+                return Vec::new();
+            }
             nb.members
                 .iter()
                 .copied()
-                .filter(|&x| has_unit(ctx, x) && x.get_ob(ctx.locel).object_type == row_type)
+                .filter(|&x| is_row(ctx, x) && x.get_ob(ctx.locel).object_type == row_type)
                 .collect()
         })
         .collect();
@@ -365,6 +409,7 @@ fn test_row_type(
         se: f64::NAN,
         p_value: 1.0,
         testable: false,
+        implied: false,
     };
     let Some((n_used, t, t0)) = full.means() else {
         return Some(result);

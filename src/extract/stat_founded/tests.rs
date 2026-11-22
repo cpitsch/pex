@@ -114,7 +114,11 @@ fn shop_structure_and_decisions() {
     assert!(!result.decisions.contains(&Decision::Cut));
     // Neither class has a testable result, so neither enters Holm's procedure
     assert_eq!(
-        result.decisions.iter().filter(|&&d| d == Decision::Untestable).count(),
+        result
+            .decisions
+            .iter()
+            .filter(|&&d| d == Decision::Untestable)
+            .count(),
         2
     );
     assert!(result.p_values.iter().all(Option::is_none));
@@ -272,10 +276,187 @@ fn influential_employees_are_kept() {
     assert_eq!(decision, Decision::Kept, "{r:?}");
 }
 
+/// [`warehouse`] where every `pick` event also names one shared site, which links all items and
+/// all employees with each other; with `partial`, every other `pick` event also names a second
+/// site
+fn warehouse_with_site(seed: u64, partial: bool) -> OCEL {
+    let mut ocel = warehouse(2000, 4, false, seed);
+    let picks = ocel.events.iter_mut().filter(|ev| ev.event_type == "pick");
+    for (i, ev) in picks.enumerate() {
+        ev.relationships.push(OCELRelationship::new("s", "site"));
+        if partial && i % 2 == 0 {
+            ev.relationships.push(OCELRelationship::new("s2", "site"));
+        }
+    }
+    let sites: &[&str] = if partial { &["s", "s2"] } else { &["s"] };
+    ocel.objects.extend(sites.iter().map(|&id| OCELObject {
+        id: id.into(),
+        object_type: "site".into(),
+        attributes: vec![],
+        relationships: vec![],
+    }));
+    ocel.object_types.push(OCELType {
+        name: "site".into(),
+        attributes: vec![],
+    });
+    ocel
+}
+
+#[test]
+fn a_site_linking_everything_is_context() {
+    // The site class is implied for items and employees, so both abstain and it is cut without
+    // a test; it also does not use up the baseline pairs of the employee class
+    let locel: SlimLinkedOCEL = warehouse_with_site(1, false).into();
+    let result = extract_by_statistical_test(&locel, &Config::default());
+    let site = find(&locel, &result.classes, "E2O (pick, site");
+    assert_eq!(result.decisions[site], Decision::Context);
+    assert!(
+        result
+            .results
+            .iter()
+            .filter(|r| r.class == site)
+            .all(|r| r.implied)
+    );
+    assert_eq!(result.p_values[site], None);
+    let employee = find(&locel, &result.classes, "E2O (pick, employee");
+    assert_eq!(result.decisions[employee], Decision::Cut);
+    assert_eq!(result.executions.len(), 2000);
+}
+
+#[test]
+fn a_universal_site_that_also_links_other_objects_is_not_context() {
+    // Site s1 links all items, which abstain; site s2 also links the two pallets, which span
+    // several units and are not rows. The pallets are linked through an object that is not
+    // universal, so the site class is not context but untestable.
+    let locel: SlimLinkedOCEL = process_mining::ocel![
+        events:
+        ("place", ["item:i1"]),
+        ("place", ["item:i2"]),
+        ("place", ["item:i3"]),
+        ("place", ["item:i4"]),
+        ("pick", ["item:i1", "site:s1"]),
+        ("pick", ["item:i2", "site:s1"]),
+        ("pick", ["item:i3", "site:s1"]),
+        ("pick", ["item:i4", "site:s1"]),
+        ("load", ["item:i1", "pallet:p1"]),
+        ("load", ["item:i2", "pallet:p1"]),
+        ("load", ["item:i3", "pallet:p2"]),
+        ("load", ["item:i4", "pallet:p2"]),
+        ("pick", ["pallet:p1", "site:s2"]),
+        ("pick", ["pallet:p2", "site:s2"]),
+        o2o:
+    ]
+    .into();
+    let cfg = Config {
+        single_unit_rows: true,
+        ..Default::default()
+    };
+    let result = extract_by_statistical_test(&locel, &cfg);
+    let site = find(&locel, &result.classes, "E2O (pick, site");
+    assert!(
+        result
+            .results
+            .iter()
+            .filter(|r| r.class == site)
+            .all(|r| r.implied)
+    );
+    assert_eq!(result.decisions[site], Decision::Untestable);
+}
+
+#[test]
+fn a_universal_site_beside_another_does_not_abstain() {
+    // The second site links only half of the items, so the site class is tested on it alone;
+    // its items are all linked with each other, which leaves no baseline pairs
+    let locel: SlimLinkedOCEL = warehouse_with_site(1, true).into();
+    let result = extract_by_statistical_test(&locel, &Config::default());
+    let site = find(&locel, &result.classes, "E2O (pick, site");
+    assert_eq!(result.decisions[site], Decision::Untestable);
+    let items = result
+        .results
+        .iter()
+        .find(|r| r.class == site && locel.get_ob_types().nth(r.row_type) == Some("item"))
+        .unwrap();
+    assert!(!items.implied && !items.testable, "{items:?}");
+    assert_eq!(items.n_used_pairs, 0.0, "{items:?}");
+}
+
 #[test]
 fn cutting_splits_into_reference_units() {
     let locel: SlimLinkedOCEL = warehouse(400, 4, false, 2).into();
     let result = extract_by_statistical_test(&locel, &Config::default());
     assert_eq!(result.reference_units.len(), 400);
     assert_eq!(result.executions, result.reference_units);
+}
+
+/// [`warehouse`] where every item is a product (O2O) and every `pick` event also names the
+/// product of its item
+fn warehouse_with_products(seed: u64) -> OCEL {
+    let mut ocel = warehouse(400, 4, false, seed);
+    let product = |i: usize| format!("p{}", i % 10);
+    for ev in ocel.events.iter_mut().filter(|ev| ev.event_type == "pick") {
+        let i: usize = ev.id["pick".len()..].parse().unwrap();
+        ev.relationships
+            .push(OCELRelationship::new(product(i), "product"));
+    }
+    for ob in ocel
+        .objects
+        .iter_mut()
+        .filter(|ob| ob.object_type == "item")
+    {
+        let i: usize = ob.id[1..].parse().unwrap();
+        ob.relationships
+            .push(OCELRelationship::new(product(i), "is a"));
+    }
+    ocel.objects.extend((0..10).map(|p| OCELObject {
+        id: format!("p{p}"),
+        object_type: "product".into(),
+        attributes: vec![],
+        relationships: vec![],
+    }));
+    ocel.object_types.push(OCELType {
+        name: "product".into(),
+        attributes: vec![],
+    });
+    ocel
+}
+
+#[test]
+fn products_follow_their_items() {
+    let locel: SlimLinkedOCEL = warehouse_with_products(1).into();
+    let describe = |result: &StatFounded| -> Vec<String> {
+        result.classes.iter().map(|c| c.describe(&locel)).collect()
+    };
+    let plain = extract_by_statistical_test(&locel, &Config::default());
+    assert!(
+        describe(&plain)
+            .iter()
+            .any(|c| c.starts_with("E2O (pick, product"))
+    );
+
+    let cfg = Config {
+        drop_implied: true,
+        ..Config::default()
+    };
+    let result = extract_by_statistical_test(&locel, &cfg);
+    assert_eq!(result.dropped.len(), 1, "{:?}", result.dropped);
+    let d = &result.dropped[0];
+    assert_eq!(
+        (d.activity.as_str(), d.object_type.as_str()),
+        ("pick", "product")
+    );
+    assert_eq!(
+        (d.from.as_str(), d.via.as_slice()),
+        ("item", &["->is a".to_string()][..])
+    );
+    // The link is tested once, through the O2O relationship
+    let classes = describe(&result);
+    assert!(!classes.iter().any(|c| c.starts_with("E2O (pick, product")));
+    assert!(
+        classes
+            .iter()
+            .any(|c| c.starts_with("O2O (item, is a, product"))
+    );
+    // The products still belong to the executions of their pick events
+    let p0 = locel.get_ob_by_id("p0").unwrap();
+    assert!(result.executions.iter().any(|e| e.contains_object(p0)));
 }

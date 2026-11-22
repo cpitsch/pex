@@ -59,6 +59,12 @@ enum Notion {
         /// Seed for sampling pairs in large neighborhoods and strata
         #[arg(long, default_value_t = 0)]
         seed: u64,
+        /// Only objects in a single reference unit are rows
+        #[arg(long)]
+        single_unit_rows: bool,
+        /// Drop E2O relationships that recorded O2O relationships recompute, as connections
+        #[arg(long)]
+        drop_implied: bool,
     },
     /// Run every case notion for every object type and compare their quality
     Compare {
@@ -74,10 +80,53 @@ enum Notion {
         /// Also append each result to this CSV file, writing the header if the file is new
         #[arg(long)]
         csv: Option<PathBuf>,
-        /// A fixed margin for stat instead of the one from kappa
+        /// Only print the runs, one per line, without running them: log, notion and type (empty
+        /// for notions without one), tab-separated, as arguments for compare-one
         #[arg(long)]
-        delta: Option<f64>,
+        list_runs: bool,
+        #[command(flatten)]
+        stat: StatOpts,
     },
+    /// Run one case notion, on one object type for leading, flattening and divergence, and
+    /// print its row of the compare table
+    CompareOne {
+        notion: NotionKind,
+        /// Object type, required for leading, flattening and divergence
+        object_type: Option<String>,
+        /// Also count variants (slow and memory-heavy for leading type)
+        #[arg(long)]
+        variants: bool,
+        /// Also append the result to this CSV file, writing the header if the file is new
+        #[arg(long)]
+        csv: Option<PathBuf>,
+        #[command(flatten)]
+        stat: StatOpts,
+    },
+}
+
+/// The options of compare for stat
+#[derive(clap::Args)]
+struct StatOpts {
+    /// A fixed margin for stat instead of the one from kappa
+    #[arg(long)]
+    delta: Option<f64>,
+    /// For stat: only objects in a single reference unit are rows
+    #[arg(long)]
+    single_unit_rows: bool,
+    /// For stat: drop E2O relationships that recorded O2O relationships recompute
+    #[arg(long)]
+    drop_implied: bool,
+}
+
+impl StatOpts {
+    fn config(&self) -> stat_founded::Config {
+        stat_founded::Config {
+            delta: self.delta,
+            single_unit_rows: self.single_unit_rows,
+            drop_implied: self.drop_implied,
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
@@ -136,6 +185,53 @@ struct Row<'a> {
     time: Duration,
     /// Number of variants and the time to compute them, if requested
     variants: Option<(usize, Duration)>,
+    /// The class decisions, for stat
+    stat: Option<StatClasses>,
+}
+
+/// The classes of a stat run by decision, described, and the dropped cells
+struct StatClasses {
+    structural: Vec<String>,
+    untestable: Vec<String>,
+    context: Vec<String>,
+    kept: Vec<String>,
+    cut: Vec<String>,
+    dropped: Vec<String>,
+}
+
+impl StatClasses {
+    fn of(locel: &SlimLinkedOCEL, result: &StatFounded) -> Self {
+        let with = |d: Decision| -> Vec<String> {
+            result
+                .classes
+                .iter()
+                .zip(&result.decisions)
+                .filter(|&(_, &x)| x == d)
+                .map(|(c, _)| c.describe(locel))
+                .collect()
+        };
+        let dropped = result
+            .dropped
+            .iter()
+            .map(|d| {
+                let via = d.via.join(" ");
+                format!("({}, {}) from {} via {via}", d.activity, d.object_type, d.from)
+            })
+            .collect();
+        StatClasses {
+            structural: with(Decision::Structural),
+            untestable: with(Decision::Untestable),
+            context: with(Decision::Context),
+            kept: with(Decision::Kept),
+            cut: with(Decision::Cut),
+            dropped,
+        }
+    }
+
+    /// The lists in CSV order: counts first, then the `; `-joined descriptions
+    fn lists(&self) -> [&Vec<String>; 6] {
+        [&self.structural, &self.untestable, &self.context, &self.kept, &self.cut, &self.dropped]
+    }
 }
 
 fn print_header(variants: bool) {
@@ -181,10 +277,13 @@ fn csv_field(s: &str) -> Cow<'_, str> {
 }
 
 const CSV_HEADER: &str = "log,notion,type,executions,correctness,objects,events,e2o,simplicity,\
-                          total,time_ms,variants,variant_time_ms";
+                          total,time_ms,variants,variant_time_ms,\
+                          structural,untestable,context,kept,cut,dropped,\
+                          structural_classes,untestable_classes,context_classes,kept_classes,\
+                          cut_classes,dropped_cells";
 
-/// One CSV line for `row`, with times in milliseconds and the variant columns empty if not
-/// computed, so files from runs with and without `--variants` share one header
+/// One CSV line for `row`, with times in milliseconds and the variant and stat columns empty if
+/// not computed, so files from all runs share one header
 fn csv_row(log: &str, row: &Row) -> String {
     let q = &row.quality;
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
@@ -192,8 +291,16 @@ fn csv_row(log: &str, row: &Row) -> String {
         Some((n, time)) => (n.to_string(), format!("{:.3}", ms(time))),
         None => (String::new(), String::new()),
     };
+    let stat = match &row.stat {
+        Some(s) => {
+            let counts = s.lists().map(|l| l.len().to_string());
+            let names = s.lists().map(|l| csv_field(&l.join("; ")).into_owned());
+            format!("{},{}", counts.join(","), names.join(","))
+        }
+        None => ",".repeat(11),
+    };
     format!(
-        "{},{},{},{},{},{},{},{},{},{},{:.3},{},{}",
+        "{},{},{},{},{},{},{},{},{},{},{:.3},{},{},{}",
         csv_field(log),
         row.notion.name(),
         csv_field(row.ob_type.unwrap_or("")),
@@ -206,7 +313,8 @@ fn csv_row(log: &str, row: &Row) -> String {
         q.total,
         ms(row.time),
         n_variants,
-        variant_time
+        variant_time,
+        stat
     )
 }
 
@@ -217,6 +325,79 @@ fn open_csv(path: &Path) -> io::Result<File> {
         writeln!(file, "{CSV_HEADER}")?;
     }
     Ok(file)
+}
+
+/// The runs of the `notions`: once for cc, pruned, stat and the best ones, otherwise once per
+/// object type
+fn runs<'a>(
+    locel: &'a SlimLinkedOCEL,
+    notions: &[NotionKind],
+) -> Vec<(NotionKind, Option<&'a str>)> {
+    use NotionKind::*;
+    let mut runs = Vec::new();
+    for &notion in notions {
+        if matches!(notion, Cc | Pruned | Stat | LeadingBest | DivergenceBest) {
+            runs.push((notion, None));
+        } else {
+            runs.extend(locel.get_ob_types().map(|t| (notion, Some(t))));
+        }
+    }
+    runs
+}
+
+/// Run `notion`, on `ob_type` for the per-type notions, and evaluate it, counting variants with
+/// `variants`. `None` for a best notion on a log without object types.
+fn run<'a>(
+    locel: &'a SlimLinkedOCEL,
+    notion: NotionKind,
+    ob_type: Option<&'a str>,
+    variants: bool,
+    stat_cfg: &stat_founded::Config,
+) -> Option<Row<'a>> {
+    use NotionKind::*;
+    let start = Instant::now();
+    // The best notions return the chosen type and the quality they computed to choose it;
+    // their time includes extracting and evaluating every type
+    let mut stat = None;
+    let (ob_type, executions, q) = match (notion, ob_type) {
+        (Cc, _) => (None, extract_by_connected_components(locel), None),
+        (Pruned, _) => (None, extract_by_pruned_components(locel), None),
+        (Stat, _) => {
+            let result = extract_by_statistical_test(locel, stat_cfg);
+            // Debug output, on stderr so that the table on stdout stays intact
+            // eprint!("{}", stat_summary(locel, &result, stat_cfg.alpha));
+            stat = Some(StatClasses::of(locel, &result));
+            (None, result.executions, None)
+        }
+        (LeadingBest | DivergenceBest, _) => {
+            let best = if notion == LeadingBest {
+                extract_by_leading_type_best(locel)
+            } else {
+                extract_by_divergence_best(locel)
+            };
+            let (t, q, executions) = best?;
+            (Some(t), executions, Some(q))
+        }
+        (Leading, Some(t)) => (Some(t), extract_by_leading_type(locel, t), None),
+        (Flattening, Some(t)) => (Some(t), extract_by_flattening(locel, t), None),
+        (Divergence, Some(t)) => (Some(t), extract_by_divergence(locel, t), None),
+        (_, None) => unreachable!("only cc, pruned, stat and the best ones run without a type"),
+    };
+    let time = start.elapsed();
+    let variants = variants.then(|| {
+        let start = Instant::now();
+        let n_variants = compute_variants(&executions, locel).len();
+        (n_variants, start.elapsed())
+    });
+    Some(Row {
+        notion,
+        ob_type,
+        n_executions: executions.len(),
+        quality: q.unwrap_or_else(|| quality(&executions, locel)),
+        time,
+        variants,
+        stat,
+    })
 }
 
 /// Run the `notions` for every object type (cc, pruned, stat and the best ones once), printing
@@ -231,61 +412,12 @@ fn compare(
     stat_cfg: &stat_founded::Config,
     mut csv: Option<&mut File>,
 ) -> io::Result<()> {
-    use NotionKind::*;
-    let mut runs: Vec<(NotionKind, Option<&str>)> = Vec::new();
-    for &notion in notions {
-        if matches!(notion, Cc | Pruned | Stat | LeadingBest | DivergenceBest) {
-            runs.push((notion, None));
-        } else {
-            runs.extend(locel.get_ob_types().map(|t| (notion, Some(t))));
-        }
-    }
-
+    let runs = runs(locel, notions);
     print_header(variants);
     let mut rows = Vec::with_capacity(runs.len());
     for (notion, ob_type) in runs {
-        let start = Instant::now();
-        // The best notions return the chosen type and the quality they computed to choose it;
-        // their time includes extracting and evaluating every type
-        let (ob_type, executions, q) = match (notion, ob_type) {
-            (Cc, _) => (None, extract_by_connected_components(locel), None),
-            (Pruned, _) => (None, extract_by_pruned_components(locel), None),
-            (Stat, _) => {
-                let result = extract_by_statistical_test(locel, stat_cfg);
-                // Debug output, on stderr so that the table on stdout stays intact
-                // eprint!("{}", stat_summary(locel, &result, stat_cfg.alpha));
-                (None, result.executions, None)
-            }
-            (LeadingBest | DivergenceBest, _) => {
-                let best = if notion == LeadingBest {
-                    extract_by_leading_type_best(locel)
-                } else {
-                    extract_by_divergence_best(locel)
-                };
-                // No row for a log without object types, like the per-type notions
-                let Some((t, q, executions)) = best else {
-                    continue;
-                };
-                (Some(t), executions, Some(q))
-            }
-            (Leading, Some(t)) => (Some(t), extract_by_leading_type(locel, t), None),
-            (Flattening, Some(t)) => (Some(t), extract_by_flattening(locel, t), None),
-            (Divergence, Some(t)) => (Some(t), extract_by_divergence(locel, t), None),
-            (_, None) => unreachable!("only cc, pruned, stat and the best ones run without a type"),
-        };
-        let time = start.elapsed();
-        let variants = variants.then(|| {
-            let start = Instant::now();
-            let n_variants = compute_variants(&executions, locel).len();
-            (n_variants, start.elapsed())
-        });
-        let row = Row {
-            notion,
-            ob_type,
-            n_executions: executions.len(),
-            quality: q.unwrap_or_else(|| quality(&executions, locel)),
-            time,
-            variants,
+        let Some(row) = run(locel, notion, ob_type, variants, stat_cfg) else {
+            continue;
         };
         print_row(&row);
         if let Some(file) = csv.as_deref_mut() {
@@ -393,14 +525,24 @@ fn stat_summary(locel: &SlimLinkedOCEL, result: &StatFounded, alpha: f64) -> Str
     tested.sort_by(|a, b| a.1.total_cmp(&b.1));
 
     let mut out = format!(
-        "stat: {} classes: {} structural, {} untestable, {} tested ({} kept, {} cut)\n",
+        "stat: {} classes: {} structural, {} untestable, {} context, {} tested ({} kept, {} cut)\n",
         result.classes.len(),
         count(Decision::Structural),
         count(Decision::Untestable),
+        count(Decision::Context),
         tested.len(),
         count(Decision::Kept),
         count(Decision::Cut),
     );
+    for d in &result.dropped {
+        out += &format!(
+            "stat: dropped ({}, {}): follows {} via {}\n",
+            d.activity,
+            d.object_type,
+            d.from,
+            d.via.join(", ")
+        );
+    }
     out += &format!(
         "stat: {} reference units, {} executions\n",
         result.reference_units.len(),
@@ -408,7 +550,10 @@ fn stat_summary(locel: &SlimLinkedOCEL, result: &StatFounded, alpha: f64) -> Str
     );
     let m = tested.len();
     for (i, &(c, p)) in tested.iter().enumerate() {
-        let worst = rows_of(c).max_by(|a, b| a.p_value.total_cmp(&b.p_value)).unwrap();
+        let worst = rows_of(c)
+            .filter(|r| !r.implied)
+            .max_by(|a, b| a.p_value.total_cmp(&b.p_value))
+            .unwrap();
         out += &format!(
             "stat:   p {p:.4} (Holm {:.4}) {:<4} {:<50} max at {}: rho {:.4}, delta {:.4}, \
              se {:.4}, g {}\n",
@@ -424,7 +569,7 @@ fn stat_summary(locel: &SlimLinkedOCEL, result: &StatFounded, alpha: f64) -> Str
     }
     for c in (0..result.classes.len()).filter(|&c| result.decisions[c] == Decision::Untestable) {
         let why: Vec<String> = rows_of(c)
-            .filter(|r| !r.testable)
+            .filter(|r| !r.testable && !r.implied)
             .map(|r| {
                 let why = if r.n_used_pairs == 0.0 {
                     "no baseline pairs".to_string()
@@ -442,6 +587,14 @@ fn stat_summary(locel: &SlimLinkedOCEL, result: &StatFounded, alpha: f64) -> Str
             result.classes[c].describe(locel)
         );
     }
+    for c in (0..result.classes.len()).filter(|&c| result.decisions[c] == Decision::Context) {
+        let implied: Vec<&str> = rows_of(c).map(|r| types[r.row_type]).collect();
+        out += &format!(
+            "stat:   context    {:<50} implied for {}\n",
+            result.classes[c].describe(locel),
+            implied.join(", ")
+        );
+    }
     out
 }
 
@@ -450,10 +603,11 @@ fn print_stat(locel: &SlimLinkedOCEL, result: &StatFounded) {
     let types: Vec<&str> = locel.get_ob_types().collect();
     let count = |d: Decision| result.decisions.iter().filter(|&&x| x == d).count();
     println!(
-        "Classes: {} ({} structural, {} untestable, {} kept, {} cut)",
+        "Classes: {} ({} structural, {} untestable, {} context, {} kept, {} cut)",
         result.classes.len(),
         count(Decision::Structural),
         count(Decision::Untestable),
+        count(Decision::Context),
         count(Decision::Kept),
         count(Decision::Cut)
     );
@@ -472,6 +626,10 @@ fn print_stat(locel: &SlimLinkedOCEL, result: &StatFounded) {
         }
         for (i, r) in rows.into_iter().enumerate() {
             let head = if i == 0 { &head } else { &" ".repeat(head.chars().count()) };
+            if r.implied {
+                println!("{head} | {:<12} {:>6} implied: abstains", types[r.row_type], r.n_rows);
+                continue;
+            }
             println!(
                 "{head} | {:<12} {:>6} {:>9.0} {:>9.0} {:>5} {:>7.4} {:>7.4} {:>7.4} {:>7.4}",
                 types[r.row_type], r.n_rows, r.n_test_pairs, r.n_used_pairs, r.n_groups, r.rho,
@@ -497,7 +655,8 @@ fn main() {
         only,
         variants,
         csv,
-        delta,
+        list_runs,
+        stat,
     }) = &args.notion
     {
         // In the order compare runs them: fast notions first
@@ -505,10 +664,26 @@ fn main() {
             .into_iter()
             .filter(|n| if only.is_empty() { !skip.contains(n) } else { only.contains(n) })
             .collect();
-        let stat_cfg = stat_founded::Config {
-            delta: *delta,
-            ..Default::default()
-        };
+        if *list_runs {
+            let logs = if path.is_dir() {
+                log_files(path).unwrap_or_else(|e| {
+                    exit_with(format!("could not read '{}': {e}", path.display()))
+                })
+            } else {
+                vec![path.to_path_buf()]
+            };
+            // Without load, whose messages would end up between the runs on stdout
+            for log in &logs {
+                let locel = SlimLinkedOCEL::import_from_path(log).unwrap_or_else(|e| {
+                    exit_with(format!("could not load '{}': {e}", log.display()))
+                });
+                for (notion, ob_type) in runs(&locel, &notions) {
+                    println!("{}\t{}\t{}", log.display(), notion.name(), ob_type.unwrap_or(""));
+                }
+            }
+            return;
+        }
+        let stat_cfg = stat.config();
         let mut csv = csv
             .as_deref()
             .map(open_csv)
@@ -534,6 +709,40 @@ fn main() {
     }
     let locel = load(path).unwrap_or_else(|e| exit_with(e));
 
+    if let Some(Notion::CompareOne {
+        notion,
+        object_type,
+        variants,
+        csv,
+        stat,
+    }) = &args.notion
+    {
+        let per_type = matches!(
+            notion,
+            NotionKind::Leading | NotionKind::Flattening | NotionKind::Divergence
+        );
+        match object_type {
+            Some(_) if !per_type => exit_with(format!("{} takes no object type", notion.name())),
+            None if per_type => exit_with(format!("{} needs an object type", notion.name())),
+            Some(t) if !locel.get_ob_types().any(|u| u == t) => {
+                exit_with(format!("the log has no object type '{t}'"))
+            }
+            _ => {}
+        }
+        let Some(row) = run(&locel, *notion, object_type.as_deref(), *variants, &stat.config())
+        else {
+            exit_with("the log has no object types");
+        };
+        print_header(*variants);
+        print_row(&row);
+        if let Some(csv) = csv {
+            open_csv(csv)
+                .and_then(|mut file| writeln!(file, "{}", csv_row(&path.display().to_string(), &row)))
+                .unwrap_or_else(|e| exit_with(format!("could not write the CSV file: {e}")));
+        }
+        return;
+    }
+
     // Extract process executions with the chosen case notion
     let executions_start = Instant::now();
     let executions = match &args.notion {
@@ -555,12 +764,16 @@ fn main() {
             kappa,
             delta,
             seed,
+            single_unit_rows,
+            drop_implied,
         }) => {
             let cfg = stat_founded::Config {
                 alpha: *alpha,
                 kappa: *kappa,
                 delta: *delta,
                 seed: *seed,
+                single_unit_rows: *single_unit_rows,
+                drop_implied: *drop_implied,
                 ..Default::default()
             };
             let result = extract_by_statistical_test(&locel, &cfg);
@@ -568,7 +781,7 @@ fn main() {
             print!("{}", stat_summary(&locel, &result, cfg.alpha));
             result.executions
         }
-        Some(Notion::Compare { .. }) => unreachable!("handled above"),
+        Some(Notion::Compare { .. } | Notion::CompareOne { .. }) => unreachable!("handled above"),
     };
     let executions_dur = executions_start.elapsed();
     println!("Executions: {}", executions.len());
