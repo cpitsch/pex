@@ -1,0 +1,1 @@
+- This experiment depends on the example script `../../examples/type_1_error_rate_prep.rs` being run beforehand. See `full_run.ps1`.
