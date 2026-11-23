@@ -18,9 +18,9 @@
 //!    there are none, the row type abstains; a class for which every row type abstains is cut
 //!    without a test.
 //!
-//! Optionally, redundant E2O relationships are dropped as connections first (see
-//! [`preprocess`]); traces, reference units and the objects of executions still come from all
-//! relationships.
+//! Optionally, redundant E2O classes are dropped as connections first (see [`preprocess`]):
+//! their relationships connect nothing, so neither reference units nor executions use them, but
+//! traces and the objects of executions still come from all relationships.
 
 mod classes;
 mod equivalence;
@@ -37,7 +37,7 @@ use process_mining::core::event_data::object_centric::linked_ocel::{
 
 pub use classes::ConnectionClass;
 pub use equivalence::TestResult;
-pub use preprocess::DroppedCell;
+pub use preprocess::DroppedClass;
 pub use student_t::student_t_cdf;
 
 use rayon::prelude::*;
@@ -69,8 +69,8 @@ pub struct Config {
     /// Only objects in a single reference unit are rows; objects spanning several units link
     /// units rather than being one
     pub single_unit_rows: bool,
-    /// Drop the E2O relationships of cells that recorded O2O relationships recompute, as
-    /// connections (see [`preprocess`])
+    /// Drop the E2O classes that recorded O2O relationships recompute from a structural class,
+    /// as connections (see [`preprocess`])
     pub drop_implied: bool,
 }
 
@@ -129,34 +129,34 @@ pub struct StatFounded {
     /// Objects with a relationship of a tested class that was kept: the objects that join
     /// reference units into executions
     pub joining_objects: Vec<ObjectIndex>,
-    /// The cells whose E2O relationships were dropped as connections before testing
-    pub dropped: Vec<DroppedCell>,
+    /// The E2O classes that were dropped as connections before testing
+    pub dropped: Vec<DroppedClass>,
 }
 
 /// Extract statistically founded process executions from `locel` (see the module docs)
-pub fn extract_by_statistical_test(input: &SlimLinkedOCEL, cfg: &Config) -> StatFounded {
-    // Observations (which events an object takes part in) always come from the input log
-    let events_of: Vec<Vec<EventIndex>> = input
+pub fn extract_by_statistical_test(locel: &SlimLinkedOCEL, cfg: &Config) -> StatFounded {
+    // Observations (which events an object takes part in) come from all relationships
+    let events_of: Vec<Vec<EventIndex>> = locel
         .get_all_obs()
-        .map(|ob| ob.get_e2o_rev(input).copied().collect())
+        .map(|ob| ob.get_e2o_rev(locel).copied().collect())
         .collect();
-    // Connections come from `locel`: the input log, or the same events and objects with the same
-    // indices and fewer E2O relationships
-    let (pruned, dropped) = if cfg.drop_implied {
-        let classes = ConnectionClasses::of(input);
-        let nbs = neighborhoods(input, &classes);
+    // Connections come from the classes, without the redundant ones if asked: the relationships
+    // of a dropped class connect nothing
+    let all = ConnectionClasses::of(locel);
+    let (classes, nbs, dropped) = if cfg.drop_implied {
+        let nbs = neighborhoods(locel, &all);
         let structural: Vec<bool> = nbs.iter().map(|n| is_structural(n, &events_of)).collect();
-        let p = preprocess::drop_implied(input, &classes, &structural);
-        (Some(p.log), p.dropped)
+        let (removed, dropped) = preprocess::redundant(locel, &all, &structural);
+        let classes = all.without(&removed);
+        let nbs = neighborhoods(locel, &classes);
+        (classes, nbs, dropped)
     } else {
-        (None, Vec::new())
+        let nbs = neighborhoods(locel, &all);
+        (all, nbs, Vec::new())
     };
-    let locel = pruned.as_ref().unwrap_or(input);
-    let classes = ConnectionClasses::of(locel);
-    let nbs = neighborhoods(locel, &classes);
     let structural: Vec<bool> = nbs.iter().map(|n| is_structural(n, &events_of)).collect();
 
-    let (reference_units, unit_of_event) = components(locel, input, &classes, &structural);
+    let (reference_units, unit_of_event) = components(locel, &classes, &structural);
     let units_of: Vec<Vec<u32>> = events_of
         .iter()
         .map(|evs| {
@@ -252,7 +252,7 @@ pub fn extract_by_statistical_test(input: &SlimLinkedOCEL, cfg: &Config) -> Stat
     };
     // One test per tested class and row type, in parallel. Each test seeds its own sampling, so
     // the results do not depend on the scheduling; each worker memoizes its own distances.
-    let traces = Traces::of(input);
+    let traces = Traces::of(locel);
     let tests: Vec<(usize, usize)> = (0..classes.len())
         .filter(|&c| !structural[c])
         .flat_map(|c| row_types(&ctx, &nbs[c]).into_iter().map(move |t| (c, t)))
@@ -292,7 +292,7 @@ pub fn extract_by_statistical_test(input: &SlimLinkedOCEL, cfg: &Config) -> Stat
         })
         .collect();
     let kept: Vec<bool> = (0..classes.len()).map(|c| !cut[c] && !context[c]).collect();
-    let (executions, _) = components(locel, input, &classes, &kept);
+    let (executions, _) = components(locel, &classes, &kept);
 
     let joins = |c: usize| matches!(decisions[c], Decision::Untestable | Decision::Kept);
     let mut joining_objects: Vec<ObjectIndex> = Vec::new();
@@ -300,7 +300,10 @@ pub fn extract_by_statistical_test(input: &SlimLinkedOCEL, cfg: &Config) -> Stat
         let data = ev.get_ev(locel);
         for &(q, ob) in &data.relationships {
             let ty = ob.get_ob(locel).object_type;
-            if joins(classes.of_e2o(data.event_type, q.into_inner() as usize, ty)) {
+            if classes
+                .of_e2o(data.event_type, q.into_inner() as usize, ty)
+                .is_some_and(joins)
+            {
                 joining_objects.push(ob);
             }
         }
@@ -309,7 +312,10 @@ pub fn extract_by_statistical_test(input: &SlimLinkedOCEL, cfg: &Config) -> Stat
         let data = ob.get_ob(locel);
         for &(q, target) in &data.relationships {
             let ty = target.get_ob(locel).object_type;
-            if joins(classes.of_o2o(data.object_type, q.into_inner() as usize, ty)) {
+            if classes
+                .of_o2o(data.object_type, q.into_inner() as usize, ty)
+                .is_some_and(joins)
+            {
                 joining_objects.extend([ob, target]);
             }
         }
@@ -352,12 +358,11 @@ const NO_UNIT: u32 = u32::MAX;
 
 /// The executions of the log graph restricted to the classes with `keep[c]` (method,
 /// Definition "Connected-Component Executions"): per connected component with an event, its
-/// events and all their objects in `members` (the input log, of which `locel` may have fewer E2O
-/// relationships). Also returns the execution of every event (`NO_UNIT` for events without
-/// objects in `members`, which are dropped). Executions are numbered by their first event.
+/// events and all their objects, through any relationship of the log. Relationships whose class
+/// is not one of `classes` connect nothing. Also returns the execution of every event (`NO_UNIT`
+/// for events without objects, which are dropped). Executions are numbered by their first event.
 fn components(
     locel: &SlimLinkedOCEL,
-    members: &SlimLinkedOCEL,
     classes: &ConnectionClasses,
     keep: &[bool],
 ) -> (Vec<ProcessExecution>, Vec<u32>) {
@@ -368,7 +373,8 @@ fn components(
         let data = ev.get_ev(locel);
         for &(q, ob) in &data.relationships {
             let ty = ob.get_ob(locel).object_type;
-            if keep[classes.of_e2o(data.event_type, q.into_inner() as usize, ty)] {
+            let class = classes.of_e2o(data.event_type, q.into_inner() as usize, ty);
+            if class.is_some_and(|c| keep[c]) {
                 uf.union(ev_node(ev), ix(ob));
             }
         }
@@ -377,7 +383,8 @@ fn components(
         let data = ob.get_ob(locel);
         for &(q, target) in &data.relationships {
             let ty = target.get_ob(locel).object_type;
-            if keep[classes.of_o2o(data.object_type, q.into_inner() as usize, ty)] {
+            let class = classes.of_o2o(data.object_type, q.into_inner() as usize, ty);
+            if class.is_some_and(|c| keep[c]) {
                 uf.union(ix(ob), ix(target));
             }
         }
@@ -387,7 +394,7 @@ fn components(
     let mut execution_of_event = vec![NO_UNIT; locel.get_num_evs()];
     let mut parts: Vec<(Vec<ObjectIndex>, Vec<EventIndex>)> = Vec::new();
     for ev in locel.get_all_evs() {
-        if ev.get_e2o(members).next().is_none() {
+        if ev.get_e2o(locel).next().is_none() {
             continue;
         }
         let root = uf.find(ev_node(ev));
@@ -399,7 +406,7 @@ fn components(
         execution_of_event[ev.into_inner() as usize] = e;
         let (objects, events) = &mut parts[e as usize];
         events.push(ev);
-        objects.extend(ev.get_e2o(members).copied());
+        objects.extend(ev.get_e2o(locel).copied());
     }
     let executions = parts
         .into_iter()

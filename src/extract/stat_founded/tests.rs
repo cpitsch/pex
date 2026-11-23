@@ -441,8 +441,12 @@ fn products_follow_their_items() {
     assert_eq!(result.dropped.len(), 1, "{:?}", result.dropped);
     let d = &result.dropped[0];
     assert_eq!(
-        (d.activity.as_str(), d.object_type.as_str()),
-        ("pick", "product")
+        (
+            d.activity.as_str(),
+            d.qualifier.as_str(),
+            d.object_type.as_str()
+        ),
+        ("pick", "product", "product")
     );
     assert_eq!(
         (d.from.as_str(), d.via.as_slice()),
@@ -459,4 +463,90 @@ fn products_follow_their_items() {
     // The products still belong to the executions of their pick events
     let p0 = locel.get_ob_by_id("p0").unwrap();
     assert!(result.executions.iter().any(|e| e.contains_object(p0)));
+}
+
+#[test]
+fn only_the_recomputed_qualifier_is_dropped() {
+    // Every pick also names a spare product, which no O2O relationship of the item gives
+    let mut ocel = warehouse_with_products(1);
+    for ev in ocel.events.iter_mut().filter(|ev| ev.event_type == "pick") {
+        let i: usize = ev.id["pick".len()..].parse().unwrap();
+        ev.relationships
+            .push(OCELRelationship::new(format!("p{}", (i + 1) % 10), "spare"));
+    }
+    let locel: SlimLinkedOCEL = ocel.into();
+    let cfg = Config {
+        drop_implied: true,
+        ..Config::default()
+    };
+    let result = extract_by_statistical_test(&locel, &cfg);
+    let dropped: Vec<(&str, &str, &str)> = result
+        .dropped
+        .iter()
+        .map(|d| {
+            (
+                d.activity.as_str(),
+                d.qualifier.as_str(),
+                d.object_type.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(dropped, [("pick", "product", "product")]);
+    let classes: Vec<String> = result.classes.iter().map(|c| c.describe(&locel)).collect();
+    assert!(
+        classes
+            .iter()
+            .any(|c| c.starts_with("E2O (pick, spare, product"))
+    );
+    assert!(
+        !classes
+            .iter()
+            .any(|c| c.starts_with("E2O (pick, product, product"))
+    );
+}
+
+#[test]
+fn a_source_that_is_not_structural_drops_nothing() {
+    // The products of a pick follow from its employee's O2O relationships, but the employee
+    // class is tested itself, so it may be cut and cannot carry the link
+    let mut ocel = warehouse(400, 4, false, 1);
+    let mut product_of = std::collections::HashMap::new();
+    for ev in ocel.events.iter_mut().filter(|ev| ev.event_type == "pick") {
+        let employee = ev
+            .relationships
+            .iter()
+            .find(|r| r.qualifier == "employee")
+            .unwrap()
+            .object_id
+            .clone();
+        let p = format!("p{}", employee[1..].parse::<usize>().unwrap() % 10);
+        ev.relationships
+            .push(OCELRelationship::new(p.clone(), "product"));
+        product_of.insert(employee, p);
+    }
+    for ob in ocel
+        .objects
+        .iter_mut()
+        .filter(|ob| ob.object_type == "employee")
+    {
+        let p = product_of[&ob.id].clone();
+        ob.relationships.push(OCELRelationship::new(p, "handles"));
+    }
+    ocel.objects.extend((0..10).map(|p| OCELObject {
+        id: format!("p{p}"),
+        object_type: "product".into(),
+        attributes: vec![],
+        relationships: vec![],
+    }));
+    ocel.object_types.push(OCELType {
+        name: "product".into(),
+        attributes: vec![],
+    });
+    let locel: SlimLinkedOCEL = ocel.into();
+    let cfg = Config {
+        drop_implied: true,
+        ..Config::default()
+    };
+    let result = extract_by_statistical_test(&locel, &cfg);
+    assert!(result.dropped.is_empty(), "{:?}", result.dropped);
 }

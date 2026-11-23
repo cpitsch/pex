@@ -62,7 +62,7 @@ enum Notion {
         /// Only objects in a single reference unit are rows
         #[arg(long)]
         single_unit_rows: bool,
-        /// Drop E2O relationships that recorded O2O relationships recompute, as connections
+        /// Drop E2O classes that recorded O2O relationships recompute, as connections
         #[arg(long)]
         drop_implied: bool,
     },
@@ -113,7 +113,7 @@ struct StatOpts {
     /// For stat: only objects in a single reference unit are rows
     #[arg(long)]
     single_unit_rows: bool,
-    /// For stat: drop E2O relationships that recorded O2O relationships recompute
+    /// For stat: drop E2O classes that recorded O2O relationships recompute
     #[arg(long)]
     drop_implied: bool,
 }
@@ -189,7 +189,7 @@ struct Row<'a> {
     stat: Option<StatClasses>,
 }
 
-/// The classes of a stat run by decision, described, and the dropped cells
+/// The classes of a stat run by decision, described, and the dropped classes
 struct StatClasses {
     structural: Vec<String>,
     untestable: Vec<String>,
@@ -215,7 +215,10 @@ impl StatClasses {
             .iter()
             .map(|d| {
                 let via = d.via.join(" ");
-                format!("({}, {}) from {} via {via}", d.activity, d.object_type, d.from)
+                format!(
+                    "({}, {}, {}) from {} via {via}",
+                    d.activity, d.qualifier, d.object_type, d.from
+                )
             })
             .collect();
         StatClasses {
@@ -536,8 +539,9 @@ fn stat_summary(locel: &SlimLinkedOCEL, result: &StatFounded, alpha: f64) -> Str
     );
     for d in &result.dropped {
         out += &format!(
-            "stat: dropped ({}, {}): follows {} via {}\n",
+            "stat: dropped ({}, {}, {}): follows {} via {}\n",
             d.activity,
+            d.qualifier,
             d.object_type,
             d.from,
             d.via.join(", ")

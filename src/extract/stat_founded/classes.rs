@@ -93,22 +93,48 @@ impl ConnectionClasses {
         self.classes.len()
     }
 
-    /// Position of the class of the E2O relationship `(ev, q, ob)`
-    pub fn of_e2o(&self, activity: usize, qualifier: usize, ob_type: usize) -> usize {
-        self.classes_rev[&ConnectionClass::E2O {
-            ev_type: activity,
-            qualifier,
-            ob_type,
-        }]
+    /// The classes without those with `removed[c]`, in the same order
+    pub fn without(&self, removed: &[bool]) -> Self {
+        let list: Vec<ConnectionClass> = self
+            .classes
+            .iter()
+            .zip(removed)
+            .filter(|&(_, &r)| !r)
+            .map(|(&c, _)| c)
+            .collect();
+        let index = list.iter().enumerate().map(|(i, &c)| (c, i)).collect();
+        ConnectionClasses {
+            classes: list,
+            classes_rev: index,
+        }
     }
 
-    /// Position of the class of the O2O relationship `(ob, q, target)`
-    pub fn of_o2o(&self, source_type: usize, qualifier: usize, target_type: usize) -> usize {
-        self.classes_rev[&ConnectionClass::O2O {
-            source_type,
-            qualifier,
-            target_type,
-        }]
+    /// Position of the class of the E2O relationship `(ev, q, ob)`, if it is one of the classes
+    pub fn of_e2o(&self, activity: usize, qualifier: usize, ob_type: usize) -> Option<usize> {
+        self.classes_rev
+            .get(&ConnectionClass::E2O {
+                ev_type: activity,
+                qualifier,
+                ob_type,
+            })
+            .copied()
+    }
+
+    /// Position of the class of the O2O relationship `(ob, q, target)`, if it is one of the
+    /// classes
+    pub fn of_o2o(
+        &self,
+        source_type: usize,
+        qualifier: usize,
+        target_type: usize,
+    ) -> Option<usize> {
+        self.classes_rev
+            .get(&ConnectionClass::O2O {
+                source_type,
+                qualifier,
+                target_type,
+            })
+            .copied()
     }
 }
 
@@ -123,25 +149,34 @@ pub(crate) struct Neighborhood {
 }
 
 /// The neighborhoods with at least two members of every class, indexed like `classes.list`.
-/// Neighborhoods with fewer members link nothing and are left out.
+/// Neighborhoods with fewer members link nothing and are left out. Relationships of the log whose
+/// class is not one of `classes` connect nothing: their objects are no members of the event.
 pub(crate) fn neighborhoods(
     locel: &SlimLinkedOCEL,
     classes: &ConnectionClasses,
 ) -> Vec<Vec<Neighborhood>> {
     // (center, event) per E2O relationship and (center, other object) per O2O relationship, in
-    // both directions
+    // both directions. `members_of[ev]`: the objects of `ev` through one of the classes.
     let mut e2o: Vec<Vec<(ObjectIndex, EventIndex)>> = vec![Vec::new(); classes.len()];
     let mut o2o: Vec<Vec<(ObjectIndex, ObjectIndex)>> = vec![Vec::new(); classes.len()];
+    let mut members_of: Vec<Vec<ObjectIndex>> = Vec::with_capacity(locel.get_num_evs());
     for ev in locel.get_all_evs() {
         let data = ev.get_ev(locel);
+        let mut members = Vec::new();
         for &(q, ob) in &data.relationships {
-            let c = classes.of_e2o(
+            let class = classes.of_e2o(
                 data.event_type,
                 q.into_inner() as usize,
                 ob.get_ob(locel).object_type,
             );
-            e2o[c].push((ob, ev));
+            if let Some(c) = class {
+                e2o[c].push((ob, ev));
+                members.push(ob);
+            }
         }
+        members.sort_unstable();
+        members.dedup();
+        members_of.push(members);
     }
     for ob in locel.get_all_obs() {
         let data = ob.get_ob(locel);
@@ -149,13 +184,15 @@ pub(crate) fn neighborhoods(
             if target == ob {
                 continue;
             }
-            let c = classes.of_o2o(
+            let class = classes.of_o2o(
                 data.object_type,
                 q.into_inner() as usize,
                 target.get_ob(locel).object_type,
             );
-            o2o[c].push((ob, target));
-            o2o[c].push((target, ob));
+            if let Some(c) = class {
+                o2o[c].push((ob, target));
+                o2o[c].push((target, ob));
+            }
         }
     }
 
@@ -168,7 +205,7 @@ pub(crate) fn neighborhoods(
             let center = group[0].0;
             let mut members: Vec<ObjectIndex> = group
                 .iter()
-                .flat_map(|&(_, ev)| ev.get_e2o(locel).copied())
+                .flat_map(|&(_, ev)| members_of[ev.into_inner() as usize].iter().copied())
                 .filter(|&ob| ob != center)
                 .collect();
             members.sort_unstable();
