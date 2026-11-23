@@ -10,10 +10,8 @@
 #SBATCH --output=stdout/pex-compare-%a.txt
 
 # One task per line of runs.tsv (log, notion, type), which compare --list-runs writes. The
-# --array above is a placeholder; submit with the range taken from the number of runs:
-#   pex logs compare --list-runs --only cc --only leading-best --only divergence-best --only stat > runs.tsv
-#   mkdir -p stdout   # Slurm does not create the --output directory
-#   sbatch --array=0-$(( $(wc -l < runs.tsv) - 1 )) experiments/related_work/pex-compare.sh
+# --array above is a placeholder; submit with submit.sh next to this script, which builds,
+# writes runs.tsv and sets the range from the number of runs.
 # Runs that exceed --mem are killed and leave no CSV; sacct shows them as OUT_OF_MEMORY.
 # compare-one appends to its CSV: delete results/run-<i>.csv before rerunning task i.
 
