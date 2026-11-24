@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run from this directory: ./submit.sh. Builds pex, writes runs.tsv and submits pex-compare.sh,
-# one array task per run; everything is read and written in this directory.
+# Run from this directory: ./submit.sh. Builds pex, creates runs.tsv and submits
+# pex-compare.sh
 set -euo pipefail
 
 if compgen -G "results/run-*.csv" > /dev/null; then
@@ -20,6 +20,5 @@ if (( n == 0 )); then
 fi
 echo "$n runs"
 
-# Slurm does not create the --output directory
 mkdir -p results/stdout
 sbatch --array=0-$(( n - 1 )) pex-compare.sh
