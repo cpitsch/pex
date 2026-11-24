@@ -7,7 +7,7 @@
 #SBATCH --mem=64G
 #SBATCH --partition=c23ms
 #SBATCH --array=0-0
-#SBATCH --output=stdout/pex-compare-%a.txt
+#SBATCH --output=results/stdout/pex-compare-%a.txt
 
 # One task per line of runs.tsv (log, notion, type), which compare --list-runs writes. The
 # --array above is a placeholder; submit with submit.sh next to this script, which builds,
@@ -16,15 +16,12 @@
 # compare-one appends to its CSV: delete results/run-<i>.csv before rerunning task i.
 
 ### Program Code
-cd ~/pex
-
+# Slurm starts the job in the directory of sbatch: this one, with submit.sh
 RUNS="runs.tsv"
 OUT_DIR="results"
-PEX_EXE="$HOME/pex/target/release/pex"
+PEX_EXE="../../target/release/pex"
 # Options for stat, e.g. (--delta 0.2 --drop-implied)
 STAT_OPTS=(--delta 0.2 --single-unit-rows --drop-implied)
-
-mkdir -p "$OUT_DIR" stdout
 
 IFS=$'\t' read -r log notion ob_type <<< "$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$RUNS")"
 out_file="$OUT_DIR/run-${SLURM_ARRAY_TASK_ID}.csv"
