@@ -1,7 +1,8 @@
 //! One row per order of order management for the type I error experiment in
 //! `experiments/type_1_error/`: its packages (through O2O, as `;`-separated indices), whether
 //! it has a failed delivery, and the execution containing it under leading type (leading type
-//! orders), stat (delta 0.2, both flags) and the advanced notion (start type customers).
+//! orders), stat (the paper's method, `Config::default()`) and the advanced notion (start type
+//! customers).
 //!
 //! Usage: cargo run --release --example type_1_error_rate_prep -- <order management log> <out.csv>
 
@@ -56,14 +57,8 @@ fn main() {
         v
     };
 
-    let cfg = stat_founded::Config {
-        delta: Some(0.2),
-        single_unit_rows: true,
-        drop_implied: true,
-        ..Default::default()
-    };
     let leading = extract_by_leading_type(&locel, "orders");
-    let stat = extract_by_statistical_test(&locel, &cfg).executions;
+    let stat = extract_by_statistical_test(&locel, &stat_founded::Config::default()).executions;
     let adv = extract_by_divergence(&locel, "customers");
     let leading_of = execution_of(n, &leading);
     let stat_of = execution_of(n, &stat);

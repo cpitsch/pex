@@ -1,26 +1,9 @@
 //! Statistically founded process executions: the connected components of the log graph after
 //! cutting every class of relationships whose added dependence is shown to be negligible.
-//! Follows `method_jackknife.typ` of the research notes.
 //!
-//! 1. Connection classes: E2O `(activity, qualifier, object type)` and O2O
-//!    `(source type, qualifier, target type)`.
-//! 2. Structural dependencies: classes whose linked objects all share an event. They are kept
-//!    untested; the components of the log graph without all other classes are the reference
-//!    units.
-//! 3. Every other class is tested once per row type: are linked rows without a common unit at
-//!    most negligibly more alike (in their control flow) than unlinked rows without a common unit
-//!    of the same strata? One-sided equivalence test against the margin
-//!    `δ = (κ - 1) / (m̄ - 1)`, jackknife standard error over the linking objects, Student's t.
-//! 4. A class's p-value is the largest over its row types; Holm's procedure across classes; the
-//!    rejected classes are cut. An object of the class that links every object of a row type
-//!    adds the same dependence to all its pairs, which cancels out of comparisons: it does not
-//!    count as a link between them, and the row type is tested on the other objects only. If
-//!    there are none, the row type abstains; a class for which every row type abstains is cut
-//!    without a test.
-//!
-//! Optionally, redundant E2O classes are dropped as connections first (see [`preprocess`]):
-//! their relationships connect nothing, so neither reference units nor executions use them, but
-//! traces and the objects of executions still come from all relationships.
+//! By default, redundant E2O classes are dropped as connections first (see [`preprocess`]).
+//! These are connections that add no information over what is already in the log, but
+//! can cause other connection classes to be untestable.
 
 mod classes;
 mod equivalence;
@@ -48,17 +31,14 @@ use classes::{ConnectionClasses, is_structural, ix, neighborhoods};
 use equivalence::{Context, row_types, test_class};
 use traces::Traces;
 
-/// Parameters of [`extract_by_statistical_test`]
+/// Parameters of [`extract_by_statistical_test`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
-    /// Level of Holm's procedure: bound on the probability of cutting any class whose effect
-    /// reaches its margin
+    /// The significance level to use for statistical testing. Default: 0.05
     pub alpha: f64,
-    /// Tolerated variance inflation, giving the margin `δ = (κ - 1) / (m̄ - 1)`
-    pub kappa: f64,
-    /// A fixed margin instead of the one from `kappa`
-    pub delta: Option<f64>,
-    /// Fewest linking objects for a testable result
+    /// The margin delta: the largest effect that counts as negligible. Default: 0.2
+    pub delta: f64,
+    /// Min number of linking objects for a test. Default: 5
     pub min_groups: usize,
     /// Pairs of one neighborhood beyond which test pairs are sampled
     pub max_pairs_per_neighborhood: usize,
@@ -67,10 +47,10 @@ pub struct Config {
     /// Seed for the sampling
     pub seed: u64,
     /// Only objects in a single reference unit are rows; objects spanning several units link
-    /// units rather than being one
+    /// units rather than being one. Default: true
     pub single_unit_rows: bool,
     /// Drop the E2O classes that recorded O2O relationships recompute from a structural class,
-    /// as connections (see [`preprocess`])
+    /// as connections (see [`preprocess`]). Default: true
     pub drop_implied: bool,
 }
 
@@ -78,14 +58,13 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             alpha: 0.05,
-            kappa: 1.1,
-            delta: None,
+            delta: 0.2,
             min_groups: 5,
             max_pairs_per_neighborhood: 10_000,
             max_baseline_pairs_per_cell: 10_000,
             seed: 0,
-            single_unit_rows: false,
-            drop_implied: false,
+            single_unit_rows: true,
+            drop_implied: true,
         }
     }
 }

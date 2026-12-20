@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
 Run `pex <logs> compare` with only stat, once per delta in $Deltas, writing
-<OutDir>/delta-<d>.csv per delta. 'auto' runs without --delta (margin from kappa).
+<OutDir>/delta-<d>.csv per delta.
 Then plots them to <OutDir>/deltas.pdf with plot.py (via uv), unless -NoPlot.
 
 .EXAMPLE
@@ -19,7 +19,6 @@ param(
 )
 
 # Strings, so that the decimal separator does not depend on the locale
-# $Deltas = @('auto', '0.001', '0.005', '0.01', '0.02', '0.05', '0.1')
 # $Deltas = @(
 #     '0.01',
 #     '0.05',
@@ -54,12 +53,10 @@ $Deltas = @(
     '1.0'
 )
 
-# The stat options of the eval (experiments/related_work/pex-compare.sh)
+# Stat options besides --delta. Empty: the paper's method is the default; for ablations, e.g.
+# @('--no-single-unit-rows', '--no-drop-implied')
 # Always an array: splatting a single string passes its characters one by one
-$StatOpts = @(
-    '--single-unit-rows'
-    '--drop-implied'
-)
+$StatOpts = @()
 
 $ErrorActionPreference = 'Stop'
 if (-not $NoBuild) {
@@ -73,9 +70,8 @@ foreach ($delta in $Deltas) {
     $csv = Join-Path $OutDir "delta-$delta.csv"
     # compare appends, so start each delta afresh
     Remove-Item $csv -ErrorAction SilentlyContinue
-    $deltaArg = if ($delta -eq 'auto') { @() } else { @('--delta', $delta) }
     Write-Host "=== delta $delta -> $csv"
-    & $Pex $Logs compare --only stat @deltaArg @StatOpts --csv $csv
+    & $Pex $Logs compare --only stat --delta $delta @StatOpts --csv $csv
     if ($LASTEXITCODE -ne 0) { Write-Warning "delta ${delta}: pex exited with $LASTEXITCODE" }
 }
 

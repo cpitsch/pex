@@ -47,24 +47,8 @@ enum Notion {
     /// Statistically founded: connected components after cutting the classes of relationships
     /// that a one-sided equivalence test shows to add negligible dependence
     Stat {
-        /// Level of Holm's procedure across classes
-        #[arg(long, default_value_t = 0.05)]
-        alpha: f64,
-        /// Tolerated variance inflation, giving the margin (κ - 1) / (m̄ - 1)
-        #[arg(long, default_value_t = 1.1)]
-        kappa: f64,
-        /// A fixed margin instead of the one from kappa
-        #[arg(long)]
-        delta: Option<f64>,
-        /// Seed for sampling pairs in large neighborhoods and strata
-        #[arg(long, default_value_t = 0)]
-        seed: u64,
-        /// Only objects in a single reference unit are rows
-        #[arg(long)]
-        single_unit_rows: bool,
-        /// Drop E2O classes that recorded O2O relationships recompute, as connections
-        #[arg(long)]
-        drop_implied: bool,
+        #[command(flatten)]
+        stat: StatOpts,
     },
     /// Run every case notion for every object type and compare their quality
     Compare {
@@ -104,26 +88,35 @@ enum Notion {
     },
 }
 
-/// The options of compare for stat
+/// The options of stat, also taken by compare and compare-one. Without any, stat runs the
+/// method of the paper ([`stat_founded::Config::default`]).
 #[derive(clap::Args)]
 struct StatOpts {
-    /// A fixed margin for stat instead of the one from kappa
+    /// For stat: level of Holm's procedure across classes
+    #[arg(long, default_value_t = stat_founded::Config::default().alpha)]
+    alpha: f64,
+    /// For stat: the margin, the largest effect that counts as negligible
+    #[arg(long, default_value_t = stat_founded::Config::default().delta)]
+    delta: f64,
+    /// For stat: seed for sampling pairs in large neighborhoods and strata
+    #[arg(long, default_value_t = stat_founded::Config::default().seed)]
+    seed: u64,
+    /// For stat: also use objects spanning several reference units as rows
     #[arg(long)]
-    delta: Option<f64>,
-    /// For stat: only objects in a single reference unit are rows
+    no_single_unit_rows: bool,
+    /// For stat: keep the E2O classes that recorded O2O relationships recompute, and test them
     #[arg(long)]
-    single_unit_rows: bool,
-    /// For stat: drop E2O classes that recorded O2O relationships recompute
-    #[arg(long)]
-    drop_implied: bool,
+    no_drop_implied: bool,
 }
 
 impl StatOpts {
     fn config(&self) -> stat_founded::Config {
         stat_founded::Config {
+            alpha: self.alpha,
             delta: self.delta,
-            single_unit_rows: self.single_unit_rows,
-            drop_implied: self.drop_implied,
+            seed: self.seed,
+            single_unit_rows: !self.no_single_unit_rows,
+            drop_implied: !self.no_drop_implied,
             ..Default::default()
         }
     }
@@ -833,23 +826,8 @@ fn main() {
             executions
         }
         Some(Notion::Pruned) => extract_by_pruned_components(&locel),
-        Some(Notion::Stat {
-            alpha,
-            kappa,
-            delta,
-            seed,
-            single_unit_rows,
-            drop_implied,
-        }) => {
-            let cfg = stat_founded::Config {
-                alpha: *alpha,
-                kappa: *kappa,
-                delta: *delta,
-                seed: *seed,
-                single_unit_rows: *single_unit_rows,
-                drop_implied: *drop_implied,
-                ..Default::default()
-            };
+        Some(Notion::Stat { stat }) => {
+            let cfg = stat.config();
             let result = extract_by_statistical_test(&locel, &cfg);
             print_stat(&locel, &result);
             print!("{}", stat_summary(&locel, &result, cfg.alpha));

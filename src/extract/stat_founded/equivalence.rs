@@ -37,8 +37,6 @@ pub struct TestResult {
     pub t0: f64,
     /// The effect `ρ̂ = 1 - T / T_0`
     pub rho: f64,
-    /// Mean neighborhood size as seen by a row, `Σ m_o² / Σ m_o`
-    pub m_bar: f64,
     /// The margin `δ`
     pub delta: f64,
     /// Jackknife standard error of `ρ̂`; NaN if not testable
@@ -233,8 +231,7 @@ pub(crate) fn test_class(
             t: f64::NAN,
             t0: f64::NAN,
             rho: f64::NAN,
-            m_bar: f64::NAN,
-            delta: f64::NAN,
+            delta: ctx.cfg.delta,
             se: f64::NAN,
             p_value: 1.0,
             testable: false,
@@ -385,14 +382,7 @@ fn test_row_type(
         full.base_d[p.cell] += p.d;
     }
 
-    // Margin from the neighborhood sizes as seen by a row
-    let (sum_m, sum_m2) = rows.iter().fold((0.0, 0.0), |(s, s2), r| {
-        let m = r.len() as f64;
-        (s + m, s2 + m * m)
-    });
-    let m_bar = sum_m2 / sum_m;
-    let delta = cfg.delta.unwrap_or((cfg.kappa - 1.0) / (m_bar - 1.0));
-
+    let delta = cfg.delta;
     let mut result = TestResult {
         class,
         row_type,
@@ -404,7 +394,6 @@ fn test_row_type(
         t: f64::NAN,
         t0: f64::NAN,
         rho: f64::NAN,
-        m_bar,
         delta,
         se: f64::NAN,
         p_value: 1.0,

@@ -109,8 +109,7 @@ fn shop_structure_and_decisions() {
     assert_eq!((employee.t, employee.t0), (0.0, 0.0));
     let customer = &result.results[1];
     assert_eq!((customer.n_test_pairs, customer.n_used_pairs), (1.0, 0.0));
-    assert!((employee.m_bar - 2.6).abs() < 1e-12);
-    assert!((employee.delta - 0.1 / 1.6).abs() < 1e-12);
+    assert_eq!(employee.delta, 0.2);
     assert!(!result.decisions.contains(&Decision::Cut));
     // Neither class has a testable result, so neither enters Holm's procedure
     assert_eq!(
@@ -360,7 +359,6 @@ fn random_employees_are_cut() {
     let (decision, r) = employee_decision(false, 1);
     assert!(r.testable, "{r:?}");
     assert_eq!(r.n_groups, 2000);
-    assert!((r.m_bar - 4.0).abs() < 1e-12);
     assert_eq!(decision, Decision::Cut, "{r:?}");
 }
 
@@ -400,9 +398,15 @@ fn warehouse_with_site(seed: u64, partial: bool) -> OCEL {
 #[test]
 fn a_site_linking_everything_is_context() {
     // The site class is implied for items and employees, so both abstain and it is cut without
-    // a test; it also does not use up the baseline pairs of the employee class
+    // a test; it also does not use up the baseline pairs of the employee class. Employees pick
+    // items of several orders, so only with rows spanning several units can the site be
+    // universal for them; with single-unit rows the site class is untestable.
     let locel: SlimLinkedOCEL = warehouse_with_site(1, false).into();
-    let result = extract_by_statistical_test(&locel, &Config::default());
+    let cfg = Config {
+        single_unit_rows: false,
+        ..Config::default()
+    };
+    let result = extract_by_statistical_test(&locel, &cfg);
     let site = find(&locel, &result.classes, "E2O (pick, site");
     assert_eq!(result.decisions[site], Decision::Context);
     assert!(
@@ -442,11 +446,7 @@ fn a_universal_site_that_also_links_other_objects_is_not_context() {
         o2o:
     ]
     .into();
-    let cfg = Config {
-        single_unit_rows: true,
-        ..Default::default()
-    };
-    let result = extract_by_statistical_test(&locel, &cfg);
+    let result = extract_by_statistical_test(&locel, &Config::default());
     let site = find(&locel, &result.classes, "E2O (pick, site");
     assert!(
         result
@@ -521,18 +521,18 @@ fn products_follow_their_items() {
     let describe = |result: &StatFounded| -> Vec<String> {
         result.classes.iter().map(|c| c.describe(&locel)).collect()
     };
-    let plain = extract_by_statistical_test(&locel, &Config::default());
+    let cfg = Config {
+        drop_implied: false,
+        ..Config::default()
+    };
+    let plain = extract_by_statistical_test(&locel, &cfg);
     assert!(
         describe(&plain)
             .iter()
             .any(|c| c.starts_with("E2O (pick, product"))
     );
 
-    let cfg = Config {
-        drop_implied: true,
-        ..Config::default()
-    };
-    let result = extract_by_statistical_test(&locel, &cfg);
+    let result = extract_by_statistical_test(&locel, &Config::default());
     assert_eq!(result.dropped.len(), 1, "{:?}", result.dropped);
     let d = &result.dropped[0];
     assert_eq!(
@@ -570,11 +570,7 @@ fn only_the_recomputed_qualifier_is_dropped() {
             .push(OCELRelationship::new(format!("p{}", (i + 1) % 10), "spare"));
     }
     let locel: SlimLinkedOCEL = ocel.into();
-    let cfg = Config {
-        drop_implied: true,
-        ..Config::default()
-    };
-    let result = extract_by_statistical_test(&locel, &cfg);
+    let result = extract_by_statistical_test(&locel, &Config::default());
     let dropped: Vec<(&str, &str, &str)> = result
         .dropped
         .iter()
@@ -638,10 +634,6 @@ fn a_source_that_is_not_structural_drops_nothing() {
         attributes: vec![],
     });
     let locel: SlimLinkedOCEL = ocel.into();
-    let cfg = Config {
-        drop_implied: true,
-        ..Config::default()
-    };
-    let result = extract_by_statistical_test(&locel, &cfg);
+    let result = extract_by_statistical_test(&locel, &Config::default());
     assert!(result.dropped.is_empty(), "{:?}", result.dropped);
 }
