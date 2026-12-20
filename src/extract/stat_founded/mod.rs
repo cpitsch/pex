@@ -357,9 +357,10 @@ fn holm(p_values: &[Option<f64>], alpha: f64) -> Vec<bool> {
 const NO_UNIT: u32 = u32::MAX;
 
 /// The executions of the log graph restricted to the classes with `keep[c]` (method,
-/// Definition "Connected-Component Executions"): per connected component with an event, its
-/// events and all their objects, through any relationship of the log. Relationships whose class
-/// is not one of `classes` connect nothing. Also returns the execution of every event (`NO_UNIT`
+/// Definition "Process Execution Extraction"): per connected component with an event, its events
+/// and objects, and every object that any relationship of the log relates to one of them (E2O
+/// from its events, O2O in either direction from its objects). Relationships whose class is not
+/// one of `classes` connect nothing. Also returns the execution of every event (`NO_UNIT`
 /// for events without objects, which are dropped). Executions are numbered by their first event.
 fn components(
     locel: &SlimLinkedOCEL,
@@ -407,6 +408,22 @@ fn components(
         let (objects, events) = &mut parts[e as usize];
         events.push(ev);
         objects.extend(ev.get_e2o(locel).copied());
+    }
+    let execution_of_object: Vec<u32> = (0..n_obs).map(|i| execution_of_root[uf.find(i)]).collect();
+    for ob in locel.get_all_obs() {
+        let e = execution_of_object[ix(ob)];
+        if e != NO_UNIT {
+            parts[e as usize].0.push(ob);
+        }
+        for &(_, target) in &ob.get_ob(locel).relationships {
+            if e != NO_UNIT {
+                parts[e as usize].0.push(target);
+            }
+            let f = execution_of_object[ix(target)];
+            if f != NO_UNIT {
+                parts[f as usize].0.push(ob);
+            }
+        }
     }
     let executions = parts
         .into_iter()

@@ -129,6 +129,101 @@ fn shop_structure_and_decisions() {
     assert!(joining.iter().all(|id| !id.starts_with("item")));
 }
 
+/// The execution with an event that relates to `object`
+fn execution_with<'a>(
+    locel: &SlimLinkedOCEL,
+    executions: &'a [ProcessExecution],
+    object: &str,
+) -> &'a ProcessExecution {
+    executions
+        .iter()
+        .find(|ex| {
+            ex.events()
+                .iter()
+                .any(|ev| ev.get_e2o(locel).any(|ob| ob.get_ob(locel).id == object))
+        })
+        .unwrap_or_else(|| panic!("no execution with an event of {object}"))
+}
+
+#[test]
+fn objects_of_cut_relationships_join_as_leaves() {
+    // Only the item and order classes connect: employees (E2O) and customers (O2O) are cut, but
+    // still belong to the executions of the events and objects they relate to
+    let locel = shop();
+    let classes = ConnectionClasses::of(&locel);
+    let keep: Vec<bool> = classes
+        .classes
+        .iter()
+        .map(|c| {
+            let name = c.describe(&locel);
+            name.starts_with("E2O") && !name.contains("employee")
+        })
+        .collect();
+    let (executions, _) = components(&locel, &classes, &keep);
+    let o1 = execution_with(&locel, &executions, "order:o1");
+    assert_eq!(
+        ids(&locel, o1.objects()),
+        [
+            "customer:Carol",
+            "employee:Alice",
+            "employee:Bob",
+            "item:i1",
+            "item:i2",
+            "order:o1"
+        ]
+    );
+    let o3 = execution_with(&locel, &executions, "order:o3");
+    assert_eq!(
+        ids(&locel, o3.objects()),
+        ["customer:Dave", "employee:Bob", "item:i5", "order:o3"]
+    );
+    // Carol keeps her own execution, which in turn contains her orders as leaves, and is also in
+    // the one of o2
+    let carol = execution_with(&locel, &executions, "customer:Carol");
+    assert_eq!(
+        ids(&locel, carol.objects()),
+        ["customer:Carol", "order:o1", "order:o2"]
+    );
+    assert_eq!(carol.events().len(), 1);
+    let o2 = execution_with(&locel, &executions, "order:o2");
+    assert!(ids(&locel, o2.objects()).contains(&"customer:Carol".to_string()));
+}
+
+#[test]
+fn objects_without_events_belong_to_their_component() {
+    // The warehouse has no events and connects both orders through a kept O2O class
+    let mut ocel: OCEL = process_mining::ocel![
+        events:
+        ("place", ["order:o1"]),
+        ("place", ["order:o2"]),
+        o2o:
+    ];
+    for order in &mut ocel.objects {
+        order
+            .relationships
+            .push(OCELRelationship::new("warehouse:w", "stored in"));
+    }
+    ocel.objects.push(OCELObject {
+        id: "warehouse:w".into(),
+        object_type: "warehouse".into(),
+        attributes: vec![],
+        relationships: vec![],
+    });
+    ocel.object_types.push(OCELType {
+        name: "warehouse".into(),
+        attributes: vec![],
+    });
+    let locel: SlimLinkedOCEL = ocel.into();
+    let classes = ConnectionClasses::of(&locel);
+    let keep = vec![true; classes.len()];
+    let (executions, _) = components(&locel, &classes, &keep);
+    assert_eq!(executions.len(), 1);
+    assert_eq!(
+        ids(&locel, executions[0].objects()),
+        ["order:o1", "order:o2", "warehouse:w"]
+    );
+}
+
 #[test]
 fn holm_steps_down() {
     let p = [Some(0.01), None, Some(0.04), Some(0.02), Some(0.5)];
