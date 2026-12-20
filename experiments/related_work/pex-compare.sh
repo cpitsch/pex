@@ -21,7 +21,7 @@ RUNS="runs.tsv"
 OUT_DIR="results"
 PEX_EXE="../../target/release/pex"
 # Options for stat. Empty: the paper's method (delta 0.2) is the default; for ablations, e.g.
-# (--delta 0.3 --no-single-unit-rows --no-drop-implied)
+# (--delta 0.3 --no-single-component-rows --no-drop-redundant)
 STAT_OPTS=()
 
 IFS=$'\t' read -r log notion ob_type <<< "$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$RUNS")"

@@ -54,7 +54,7 @@ $Deltas = @(
 )
 
 # Stat options besides --delta. Empty: the paper's method is the default; for ablations, e.g.
-# @('--no-single-unit-rows', '--no-drop-implied')
+# @('--no-single-component-rows', '--no-drop-redundant')
 # Always an array: splatting a single string passes its characters one by one
 $StatOpts = @()
 

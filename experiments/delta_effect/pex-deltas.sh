@@ -14,7 +14,7 @@ LOGS="../../logs"
 PEX_EXE="../../target/release/pex"
 DELTAS=(0.05 0.1 0.15 0.2 0.25 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1.0)
 # Options passed to the method, excluding `--delta`. Empty: the paper's method is the default;
-# for ablations, e.g. (--no-single-unit-rows --no-drop-implied)
+# for ablations, e.g. (--no-single-component-rows --no-drop-redundant)
 STAT_OPTS=()
 
 for delta in "${DELTAS[@]}"; do

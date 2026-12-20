@@ -1,8 +1,8 @@
 //! Dropping redundant E2O classes before testing. An E2O class `(a, q, t)` is redundant if, at
 //! every `a`-event, its `t`-objects are exactly the `t`-objects that a fixed set of O2O classes
-//! reaches from the event's `t'`-objects of a structural class `(a, q', t')`. The O2O classes
+//! reaches from the event's `t'`-objects of a base dependency `(a, q', t')`. The O2O classes
 //! already make every connection that the class makes, so it is dropped as a connection and the
-//! link is tested once, through the O2O classes. The structural class stays, so nothing that a
+//! link is tested once, through the O2O classes. The base dependency stays, so nothing that a
 //! dropped class relies on is dropped itself. The check uses the relationships only, never the
 //! traces that are tested.
 
@@ -13,11 +13,11 @@ use process_mining::core::event_data::object_centric::linked_ocel::{
     slim_linked_ocel::{EventIndex, ObjectIndex, SlimLinkedOCEL},
 };
 
-use super::classes::{ConnectionClass, ConnectionClasses};
+use super::classes::{RelationshipClass, RelationshipClasses};
 
 /// A dropped E2O class and what recomputes it
 #[derive(Debug, Clone, PartialEq)]
-pub struct DroppedClass {
+pub struct RedundantClass {
     pub activity: String,
     pub qualifier: String,
     pub object_type: String,
@@ -43,13 +43,13 @@ impl Step<'_> {
     }
 }
 
-/// The redundant E2O classes, indexed like `classes`, and a description of each. `structural`
+/// The redundant E2O classes, indexed like `classes`, and a description of each. `base`
 /// is indexed like `classes`.
 pub(crate) fn redundant(
     locel: &SlimLinkedOCEL,
-    classes: &ConnectionClasses,
-    structural: &[bool],
-) -> (Vec<bool>, Vec<DroppedClass>) {
+    classes: &RelationshipClasses,
+    base: &[bool],
+) -> (Vec<bool>, Vec<RedundantClass>) {
     let type_of = |ob: ObjectIndex| ob.get_ob(locel).object_type;
     let n_acts = locel.get_ev_types().count();
     let mut events_of_act: Vec<Vec<EventIndex>> = vec![Vec::new(); n_acts];
@@ -76,7 +76,7 @@ pub(crate) fn redundant(
     let steps = |from: usize, to: usize| -> Vec<Step<'_>> {
         let mut steps = Vec::new();
         for (k, class) in classes.classes.iter().enumerate() {
-            if let ConnectionClass::O2O {
+            if let RelationshipClass::O2O {
                 source_type,
                 qualifier,
                 target_type,
@@ -106,7 +106,7 @@ pub(crate) fn redundant(
     let mut removed = vec![false; n];
     let mut dropped = Vec::new();
     for (c, class) in classes.classes.iter().enumerate() {
-        let ConnectionClass::E2O {
+        let RelationshipClass::E2O {
             ev_type: a,
             qualifier: q,
             ob_type: t,
@@ -114,7 +114,7 @@ pub(crate) fn redundant(
         else {
             continue;
         };
-        if structural[c] {
+        if base[c] {
             continue;
         }
         let events = &events_of_act[a];
@@ -123,20 +123,20 @@ pub(crate) fn redundant(
             .iter()
             .map(|ev| objects(locel, *ev, |q2, ob| q2 == q && type_of(ob) == t))
             .collect();
-        // Sources: the types with a structural class at the activity
+        // Sources: the types with a base dependency at the activity
         let sources: BTreeSet<usize> = classes
             .classes
             .iter()
             .enumerate()
             .filter_map(|(k, other)| match *other {
-                ConnectionClass::E2O {
+                RelationshipClass::E2O {
                     ev_type, ob_type, ..
-                } if ev_type == a && ob_type != t && structural[k] => Some(ob_type),
+                } if ev_type == a && ob_type != t && base[k] => Some(ob_type),
                 _ => None,
             })
             .collect();
         for from in sources {
-            // The objects of type `from` that a structural class relates to each event
+            // The objects of type `from` that a base dependency relates to each event
             let given: Vec<Vec<ObjectIndex>> = events
                 .iter()
                 .map(|ev| {
@@ -145,7 +145,7 @@ pub(crate) fn redundant(
                         type_of(ob) == from
                             && classes
                                 .of_e2o(data.event_type, q2, from)
-                                .is_some_and(|k| structural[k])
+                                .is_some_and(|k| base[k])
                     })
                 })
                 .collect();
@@ -171,7 +171,7 @@ pub(crate) fn redundant(
             });
             if exact {
                 removed[c] = true;
-                dropped.push(DroppedClass {
+                dropped.push(RedundantClass {
                     activity: activities[a].to_string(),
                     qualifier: locel.qualifiers()[q].clone(),
                     object_type: types[t].to_string(),

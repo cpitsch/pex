@@ -101,12 +101,12 @@ struct StatOpts {
     /// For stat: seed for sampling pairs in large neighborhoods and strata
     #[arg(long, default_value_t = stat_founded::Config::default().seed)]
     seed: u64,
-    /// For stat: also use objects spanning several reference units as rows
+    /// For stat: also use objects spanning several reference components as rows
     #[arg(long)]
-    no_single_unit_rows: bool,
+    no_single_component_rows: bool,
     /// For stat: keep the E2O classes that recorded O2O relationships recompute, and test them
     #[arg(long)]
-    no_drop_implied: bool,
+    no_drop_redundant: bool,
 }
 
 impl StatOpts {
@@ -115,8 +115,8 @@ impl StatOpts {
             alpha: self.alpha,
             delta: self.delta,
             seed: self.seed,
-            single_unit_rows: !self.no_single_unit_rows,
-            drop_implied: !self.no_drop_implied,
+            single_component_rows: !self.no_single_component_rows,
+            drop_redundant: !self.no_drop_redundant,
             ..Default::default()
         }
     }
@@ -182,7 +182,8 @@ struct Row<'a> {
     stat: Option<StatClasses>,
 }
 
-/// The classes of a stat run by decision, described, and the dropped classes
+/// The classes of a stat run by decision, described, and the redundant classes. Fields are named
+/// after the CSV columns (`structural` = base dependencies, `dropped` = redundant classes).
 struct StatClasses {
     structural: Vec<String>,
     untestable: Vec<String>,
@@ -204,7 +205,7 @@ impl StatClasses {
                 .collect()
         };
         let dropped = result
-            .dropped
+            .redundant
             .iter()
             .map(|d| {
                 let via = d.via.join(" ");
@@ -215,7 +216,7 @@ impl StatClasses {
             })
             .collect();
         StatClasses {
-            structural: with(Decision::Structural),
+            structural: with(Decision::Base),
             untestable: with(Decision::Untestable),
             context: with(Decision::Context),
             kept: with(Decision::Kept),
@@ -543,16 +544,16 @@ fn stat_summary(locel: &SlimLinkedOCEL, result: &StatFounded, alpha: f64) -> Str
     tested.sort_by(|a, b| a.1.total_cmp(&b.1));
 
     let mut out = format!(
-        "stat: {} classes: {} structural, {} untestable, {} context, {} tested ({} kept, {} cut)\n",
+        "stat: {} classes: {} base, {} untestable, {} context, {} tested ({} kept, {} cut)\n",
         result.classes.len(),
-        count(Decision::Structural),
+        count(Decision::Base),
         count(Decision::Untestable),
         count(Decision::Context),
         tested.len(),
         count(Decision::Kept),
         count(Decision::Cut),
     );
-    for d in &result.dropped {
+    for d in &result.redundant {
         out += &format!(
             "stat: dropped ({}, {}, {}): follows {} via {}\n",
             d.activity,
@@ -563,8 +564,8 @@ fn stat_summary(locel: &SlimLinkedOCEL, result: &StatFounded, alpha: f64) -> Str
         );
     }
     out += &format!(
-        "stat: {} reference units, {} executions\n",
-        result.reference_units.len(),
+        "stat: {} reference components, {} executions\n",
+        result.reference_components.len(),
         result.executions.len()
     );
     let m = tested.len();
@@ -626,9 +627,9 @@ fn print_stat(locel: &SlimLinkedOCEL, result: &StatFounded) {
     let types: Vec<&str> = locel.get_ob_types().collect();
     let count = |d: Decision| result.decisions.iter().filter(|&&x| x == d).count();
     println!(
-        "Classes: {} ({} structural, {} untestable, {} context, {} kept, {} cut)",
+        "Classes: {} ({} base, {} untestable, {} context, {} kept, {} cut)",
         result.classes.len(),
-        count(Decision::Structural),
+        count(Decision::Base),
         count(Decision::Untestable),
         count(Decision::Context),
         count(Decision::Kept),
@@ -684,7 +685,10 @@ fn print_stat(locel: &SlimLinkedOCEL, result: &StatFounded) {
             );
         }
     }
-    println!("Reference units: {}", result.reference_units.len());
+    println!(
+        "Reference components: {}",
+        result.reference_components.len()
+    );
     println!("Joining objects: {}\n", result.joining_objects.len());
 }
 

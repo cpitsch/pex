@@ -1,4 +1,4 @@
-//! Connection classes and their neighborhoods
+//! Relationship classes and their neighborhoods
 
 use std::collections::HashMap;
 
@@ -11,7 +11,7 @@ use process_mining::core::event_data::object_centric::linked_ocel::{
 /// [`SlimLinkedOCEL::get_ev_types`], [`SlimLinkedOCEL::qualifiers`], and
 /// [`SlimLinkedOCEL::get_ob_types`]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum ConnectionClass {
+pub enum RelationshipClass {
     E2O {
         ev_type: usize,
         qualifier: usize,
@@ -24,19 +24,19 @@ pub enum ConnectionClass {
     },
 }
 
-impl ConnectionClass {
+impl RelationshipClass {
     /// Format as a human-readable string, e.g., `E2O (pick item, picked_by, employee)`
     pub fn describe(&self, locel: &SlimLinkedOCEL) -> String {
         let act = |i: usize| locel.get_ev_types().nth(i).unwrap_or("?").to_string();
         let ty = |i: usize| locel.get_ob_types().nth(i).unwrap_or("?").to_string();
         let q = |i: usize| locel.qualifiers()[i].clone();
         match *self {
-            ConnectionClass::E2O {
+            RelationshipClass::E2O {
                 ev_type: activity,
                 qualifier,
                 ob_type,
             } => format!("E2O ({}, {}, {})", act(activity), q(qualifier), ty(ob_type)),
-            ConnectionClass::O2O {
+            RelationshipClass::O2O {
                 source_type,
                 qualifier,
                 target_type,
@@ -51,19 +51,19 @@ impl ConnectionClass {
 }
 
 /// The classes of a log
-pub(crate) struct ConnectionClasses {
-    pub classes: Vec<ConnectionClass>,
-    classes_rev: HashMap<ConnectionClass, usize>,
+pub(crate) struct RelationshipClasses {
+    pub classes: Vec<RelationshipClass>,
+    classes_rev: HashMap<RelationshipClass, usize>,
 }
 
-impl ConnectionClasses {
-    /// Extract all connection classes of `locel`
+impl RelationshipClasses {
+    /// Extract all relationship classes of `locel`
     pub fn of(locel: &SlimLinkedOCEL) -> Self {
         let mut list = Vec::new();
         for ev in locel.get_all_evs() {
             let ev = ev.get_ev(locel);
             for &(q, ob) in &ev.relationships {
-                list.push(ConnectionClass::E2O {
+                list.push(RelationshipClass::E2O {
                     ev_type: ev.event_type,
                     qualifier: q.into_inner() as usize,
                     ob_type: ob.get_ob(locel).object_type,
@@ -73,7 +73,7 @@ impl ConnectionClasses {
         for ob in locel.get_all_obs() {
             let ob = ob.get_ob(locel);
             for &(q, target) in &ob.relationships {
-                list.push(ConnectionClass::O2O {
+                list.push(RelationshipClass::O2O {
                     source_type: ob.object_type,
                     qualifier: q.into_inner() as usize,
                     target_type: target.get_ob(locel).object_type,
@@ -83,7 +83,7 @@ impl ConnectionClasses {
         list.sort_unstable();
         list.dedup();
         let index = list.iter().enumerate().map(|(i, &c)| (c, i)).collect();
-        ConnectionClasses {
+        RelationshipClasses {
             classes: list,
             classes_rev: index,
         }
@@ -95,7 +95,7 @@ impl ConnectionClasses {
 
     /// The classes without those with `removed[c]`, in the same order
     pub fn without(&self, removed: &[bool]) -> Self {
-        let list: Vec<ConnectionClass> = self
+        let list: Vec<RelationshipClass> = self
             .classes
             .iter()
             .zip(removed)
@@ -103,7 +103,7 @@ impl ConnectionClasses {
             .map(|(&c, _)| c)
             .collect();
         let index = list.iter().enumerate().map(|(i, &c)| (c, i)).collect();
-        ConnectionClasses {
+        RelationshipClasses {
             classes: list,
             classes_rev: index,
         }
@@ -112,7 +112,7 @@ impl ConnectionClasses {
     /// Position of the class of the E2O relationship `(ev, q, ob)`, if it is one of the classes
     pub fn of_e2o(&self, activity: usize, qualifier: usize, ob_type: usize) -> Option<usize> {
         self.classes_rev
-            .get(&ConnectionClass::E2O {
+            .get(&RelationshipClass::E2O {
                 ev_type: activity,
                 qualifier,
                 ob_type,
@@ -129,7 +129,7 @@ impl ConnectionClasses {
         target_type: usize,
     ) -> Option<usize> {
         self.classes_rev
-            .get(&ConnectionClass::O2O {
+            .get(&RelationshipClass::O2O {
                 source_type,
                 qualifier,
                 target_type,
@@ -153,7 +153,7 @@ pub(crate) struct Neighborhood {
 /// class is not one of `classes` connect nothing: their objects are no members of the event.
 pub(crate) fn neighborhoods(
     locel: &SlimLinkedOCEL,
-    classes: &ConnectionClasses,
+    classes: &RelationshipClasses,
 ) -> Vec<Vec<Neighborhood>> {
     // (center, event) per E2O relationship and (center, other object) per O2O relationship, in
     // both directions. `members_of[ev]`: the objects of `ev` through one of the classes.
@@ -235,8 +235,8 @@ pub(crate) fn neighborhoods(
 }
 
 /// Whether every pair linked through these neighborhoods shares an event (method, Definition
-/// "Structural Dependencies"). `events_of[x]` are the events of object `x`, sorted.
-pub(crate) fn is_structural(nbs: &[Neighborhood], events_of: &[Vec<EventIndex>]) -> bool {
+/// "Base Dependencies"). `events_of[x]` are the events of object `x`, sorted.
+pub(crate) fn is_base_dependency(nbs: &[Neighborhood], events_of: &[Vec<EventIndex>]) -> bool {
     let share = |x: ObjectIndex, y: ObjectIndex| {
         let (a, b) = (&events_of[ix(x)], &events_of[ix(y)]);
         let (mut i, mut j) = (0, 0);

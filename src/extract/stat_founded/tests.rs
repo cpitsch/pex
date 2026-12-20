@@ -35,7 +35,7 @@ fn ids(locel: &SlimLinkedOCEL, obs: &[ObjectIndex]) -> Vec<String> {
     ids
 }
 
-fn find(locel: &SlimLinkedOCEL, classes: &[ConnectionClass], name: &str) -> usize {
+fn find(locel: &SlimLinkedOCEL, classes: &[RelationshipClass], name: &str) -> usize {
     classes
         .iter()
         .position(|c| c.describe(locel).starts_with(name))
@@ -45,7 +45,7 @@ fn find(locel: &SlimLinkedOCEL, classes: &[ConnectionClass], name: &str) -> usiz
 #[test]
 fn shop_neighborhoods() {
     let locel = shop();
-    let classes = ConnectionClasses::of(&locel);
+    let classes = RelationshipClasses::of(&locel);
     assert_eq!(classes.len(), 6);
     let nbs = neighborhoods(&locel, &classes);
     let pick = find(&locel, &classes.classes, "E2O (pick, employee");
@@ -85,15 +85,15 @@ fn shop_structure_and_decisions() {
     let locel = shop();
     let result = extract_by_statistical_test(&locel, &Config::default());
     let tested: Vec<String> = (0..result.classes.len())
-        .filter(|&c| result.decisions[c] != Decision::Structural)
+        .filter(|&c| result.decisions[c] != Decision::Base)
         .map(|c| result.classes[c].describe(&locel))
         .collect();
     assert_eq!(tested.len(), 2, "{tested:?}");
     assert!(tested[0].starts_with("E2O (pick, employee"));
     assert!(tested[1].starts_with("O2O (order"));
 
-    // One unit per order with its items, one per customer
-    assert_eq!(result.reference_units.len(), 5);
+    // One reference component per order with its items, one per customer
+    assert_eq!(result.reference_components.len(), 5);
 
     // Employee class: two linking objects, and all items have the same trace. Customer class: no
     // baseline pair.
@@ -149,7 +149,7 @@ fn objects_of_cut_relationships_join_as_leaves() {
     // Only the item and order classes connect: employees (E2O) and customers (O2O) are cut, but
     // still belong to the executions of the events and objects they relate to
     let locel = shop();
-    let classes = ConnectionClasses::of(&locel);
+    let classes = RelationshipClasses::of(&locel);
     let keep: Vec<bool> = classes
         .classes
         .iter()
@@ -213,7 +213,7 @@ fn objects_without_events_belong_to_their_component() {
         attributes: vec![],
     });
     let locel: SlimLinkedOCEL = ocel.into();
-    let classes = ConnectionClasses::of(&locel);
+    let classes = RelationshipClasses::of(&locel);
     let keep = vec![true; classes.len()];
     let (executions, _) = components(&locel, &classes, &keep);
     assert_eq!(executions.len(), 1);
@@ -342,7 +342,7 @@ fn employee_decision(by_employee: bool, seed: u64) -> (Decision, TestResult) {
     let result = extract_by_statistical_test(&locel, &Config::default());
     let c = find(&locel, &result.classes, "E2O (pick, employee");
     let tested: Vec<usize> = (0..result.classes.len())
-        .filter(|&c| result.decisions[c] != Decision::Structural)
+        .filter(|&c| result.decisions[c] != Decision::Base)
         .collect();
     assert_eq!(tested, [c], "only the employee class is tested");
     let r = result
@@ -399,11 +399,11 @@ fn warehouse_with_site(seed: u64, partial: bool) -> OCEL {
 fn a_site_linking_everything_is_context() {
     // The site class is implied for items and employees, so both abstain and it is cut without
     // a test; it also does not use up the baseline pairs of the employee class. Employees pick
-    // items of several orders, so only with rows spanning several units can the site be
-    // universal for them; with single-unit rows the site class is untestable.
+    // items of several orders, so only with rows spanning several reference components can the
+    // site be universal for them; with single-component rows the site class is untestable.
     let locel: SlimLinkedOCEL = warehouse_with_site(1, false).into();
     let cfg = Config {
-        single_unit_rows: false,
+        single_component_rows: false,
         ..Config::default()
     };
     let result = extract_by_statistical_test(&locel, &cfg);
@@ -425,8 +425,8 @@ fn a_site_linking_everything_is_context() {
 #[test]
 fn a_universal_site_that_also_links_other_objects_is_not_context() {
     // Site s1 links all items, which abstain; site s2 also links the two pallets, which span
-    // several units and are not rows. The pallets are linked through an object that is not
-    // universal, so the site class is not context but untestable.
+    // several reference components and are not rows. The pallets are linked through an object
+    // that is not universal, so the site class is not context but untestable.
     let locel: SlimLinkedOCEL = process_mining::ocel![
         events:
         ("place", ["item:i1"]),
@@ -476,11 +476,11 @@ fn a_universal_site_beside_another_does_not_abstain() {
 }
 
 #[test]
-fn cutting_splits_into_reference_units() {
+fn cutting_splits_into_reference_components() {
     let locel: SlimLinkedOCEL = warehouse(400, 4, false, 2).into();
     let result = extract_by_statistical_test(&locel, &Config::default());
-    assert_eq!(result.reference_units.len(), 400);
-    assert_eq!(result.executions, result.reference_units);
+    assert_eq!(result.reference_components.len(), 400);
+    assert_eq!(result.executions, result.reference_components);
 }
 
 /// [`warehouse`] where every item is a product (O2O) and every `pick` event also names the
@@ -522,7 +522,7 @@ fn products_follow_their_items() {
         result.classes.iter().map(|c| c.describe(&locel)).collect()
     };
     let cfg = Config {
-        drop_implied: false,
+        drop_redundant: false,
         ..Config::default()
     };
     let plain = extract_by_statistical_test(&locel, &cfg);
@@ -533,8 +533,8 @@ fn products_follow_their_items() {
     );
 
     let result = extract_by_statistical_test(&locel, &Config::default());
-    assert_eq!(result.dropped.len(), 1, "{:?}", result.dropped);
-    let d = &result.dropped[0];
+    assert_eq!(result.redundant.len(), 1, "{:?}", result.redundant);
+    let d = &result.redundant[0];
     assert_eq!(
         (
             d.activity.as_str(),
@@ -572,7 +572,7 @@ fn only_the_recomputed_qualifier_is_dropped() {
     let locel: SlimLinkedOCEL = ocel.into();
     let result = extract_by_statistical_test(&locel, &Config::default());
     let dropped: Vec<(&str, &str, &str)> = result
-        .dropped
+        .redundant
         .iter()
         .map(|d| {
             (
@@ -597,7 +597,7 @@ fn only_the_recomputed_qualifier_is_dropped() {
 }
 
 #[test]
-fn a_source_that_is_not_structural_drops_nothing() {
+fn a_source_that_is_not_a_base_dependency_drops_nothing() {
     // The products of a pick follow from its employee's O2O relationships, but the employee
     // class is tested itself, so it may be cut and cannot carry the link
     let mut ocel = warehouse(400, 4, false, 1);
@@ -635,5 +635,5 @@ fn a_source_that_is_not_structural_drops_nothing() {
     });
     let locel: SlimLinkedOCEL = ocel.into();
     let result = extract_by_statistical_test(&locel, &Config::default());
-    assert!(result.dropped.is_empty(), "{:?}", result.dropped);
+    assert!(result.redundant.is_empty(), "{:?}", result.redundant);
 }

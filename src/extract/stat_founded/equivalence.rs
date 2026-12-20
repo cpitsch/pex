@@ -58,13 +58,13 @@ pub(crate) struct Context<'a> {
     pub locel: &'a SlimLinkedOCEL,
     pub cfg: &'a Config,
     /// `u_L(x)` for every object, sorted
-    pub units_of: &'a [Vec<u32>],
+    pub components_of: &'a [Vec<u32>],
     /// For every object, the (class, center) of every neighborhood of a tested class that
     /// contains it, sorted, without the neighborhoods universal for its type. Two objects are
     /// linked via a tested class iff their lists intersect.
     pub links: &'a [Vec<(u32, u32)>],
-    /// Whether each object can be a row: it has a unit (with
-    /// [`Config::single_unit_rows`], exactly one)
+    /// Whether each object can be a row: it has a reference component (with
+    /// [`Config::single_component_rows`], exactly one)
     pub is_row: &'a [bool],
     /// For every object type, its objects that can be rows
     pub n_rows: &'a [usize],
@@ -85,8 +85,8 @@ impl Context<'_> {
         &links[start..end]
     }
 
-    fn share_unit(&self, x: ObjectIndex, y: ObjectIndex) -> bool {
-        intersect(&self.units_of[ix(x)], &self.units_of[ix(y)])
+    fn share_component(&self, x: ObjectIndex, y: ObjectIndex) -> bool {
+        intersect(&self.components_of[ix(x)], &self.components_of[ix(y)])
     }
 
     fn linked_via_tested(&self, x: ObjectIndex, y: ObjectIndex) -> bool {
@@ -197,8 +197,8 @@ fn is_row(ctx: &Context, x: ObjectIndex) -> bool {
     ctx.is_row[ix(x)]
 }
 
-/// The row types of a class with neighborhoods `nbs`: the types of its members with a unit,
-/// ascending
+/// The row types of a class with neighborhoods `nbs`: the types of its members with a reference
+/// component, ascending
 pub(crate) fn row_types(ctx: &Context, nbs: &[Neighborhood]) -> Vec<usize> {
     let row_types: BTreeSet<usize> = nbs
         .iter()
@@ -280,7 +280,7 @@ fn test_row_type(
         }
         let key = (
             (ctx.centers(x, c).len() as u32).ilog2(),
-            ctx.units_of[ix(x)].len().min(2),
+            ctx.components_of[ix(x)].len().min(2),
         );
         let next = strata.len();
         let s = *strata.entry(key).or_insert(next);
@@ -296,8 +296,8 @@ fn test_row_type(
         s * n_strata + t
     };
 
-    // Test pairs: linked rows without a common unit. A pair linked through several objects is
-    // kept only in the neighborhood of the first one.
+    // Test pairs: linked rows without a common reference component. A pair linked through several
+    // objects is kept only in the neighborhood of the first one.
     let mut test_pairs: Vec<Pair> = Vec::new();
     let mut cells_of_nb: Vec<Vec<usize>> = vec![Vec::new(); nbs.len()];
     let mut n_test_pairs = 0.0;
@@ -306,7 +306,7 @@ fn test_row_type(
         let (sample, weight) = pairs(rows.len(), cfg.max_pairs_per_neighborhood, &mut rng);
         for (i, j) in sample {
             let (x, y) = (rows[i], rows[j]);
-            if ctx.share_unit(x, y) {
+            if ctx.share_component(x, y) {
                 continue;
             }
             let pair_cell = cell(stratum_of[&x], stratum_of[&y]);
@@ -334,8 +334,8 @@ fn test_row_type(
         return None;
     }
 
-    // Baseline pairs: rows without a common unit, not linked via any tested class, only for the
-    // cells that test pairs need
+    // Baseline pairs: rows without a common reference component, not linked via any tested class,
+    // only for the cells that test pairs need
     let needed: BTreeSet<usize> = test_pairs.iter().map(|p| p.cell).collect();
     let mut base_pairs: Vec<Pair> = Vec::new();
     for s in 0..n_strata {
@@ -358,7 +358,7 @@ fn test_row_type(
                     .collect()
             };
             for (x, y) in candidates {
-                if ctx.share_unit(x, y) || ctx.linked_via_tested(x, y) {
+                if ctx.share_component(x, y) || ctx.linked_via_tested(x, y) {
                     continue;
                 }
                 base_pairs.push(Pair {
