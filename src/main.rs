@@ -233,15 +233,30 @@ impl StatClasses {
 
     /// The lists in CSV order: counts first, then the `; `-joined descriptions
     fn lists(&self) -> [&Vec<String>; 6] {
-        [&self.structural, &self.untestable, &self.context, &self.kept, &self.cut, &self.dropped]
+        [
+            &self.structural,
+            &self.untestable,
+            &self.context,
+            &self.kept,
+            &self.cut,
+            &self.dropped,
+        ]
     }
 }
 
 fn print_header(variants: bool) {
     let mut line = format!(
         "{:<15} {:<12} {:>10} {:>11} {:>7} {:>7} {:>7} {:>10} {:>7} {:>10}",
-        "notion", "type", "executions", "correctness", "objects", "events", "e2o", "simplicity",
-        "total", "time"
+        "notion",
+        "type",
+        "executions",
+        "correctness",
+        "objects",
+        "events",
+        "e2o",
+        "simplicity",
+        "total",
+        "time"
     );
     if variants {
         line += &format!(" {:>8} {:>13}", "variants", "variant time");
@@ -485,7 +500,14 @@ fn compare_dir(
         match load(log) {
             Ok(locel) => {
                 let name = log.display().to_string();
-                compare(&locel, &name, notions, variants, stat_cfg, csv.as_deref_mut())?;
+                compare(
+                    &locel,
+                    &name,
+                    notions,
+                    variants,
+                    stat_cfg,
+                    csv.as_deref_mut(),
+                )?;
             }
             Err(e) => {
                 eprintln!("error: {e}");
@@ -585,7 +607,11 @@ fn stat_summary(locel: &SlimLinkedOCEL, result: &StatFounded, alpha: f64) -> Str
                 format!("{}: {why}", types[r.row_type])
             })
             .collect();
-        let why = if why.is_empty() { "no test pairs".to_string() } else { why.join(", ") };
+        let why = if why.is_empty() {
+            "no test pairs".to_string()
+        } else {
+            why.join(", ")
+        };
         out += &format!(
             "stat:   untestable {:<50} {why}\n",
             result.classes[c].describe(locel)
@@ -617,8 +643,18 @@ fn print_stat(locel: &SlimLinkedOCEL, result: &StatFounded) {
     );
     println!(
         "{:<55} {:>10} {:>8} | {:<12} {:>6} {:>9} {:>9} {:>5} {:>7} {:>7} {:>7} {:>7}",
-        "class", "decision", "p_c", "row type", "rows", "|P|", "|P*|", "g", "rho", "delta",
-        "se", "p"
+        "class",
+        "decision",
+        "p_c",
+        "row type",
+        "rows",
+        "|P|",
+        "|P*|",
+        "g",
+        "rho",
+        "delta",
+        "se",
+        "p"
     );
     for (c, class) in result.classes.iter().enumerate() {
         let decision = format!("{:?}", result.decisions[c]);
@@ -629,15 +665,29 @@ fn print_stat(locel: &SlimLinkedOCEL, result: &StatFounded) {
             println!("{head}");
         }
         for (i, r) in rows.into_iter().enumerate() {
-            let head = if i == 0 { &head } else { &" ".repeat(head.chars().count()) };
+            let head = if i == 0 {
+                &head
+            } else {
+                &" ".repeat(head.chars().count())
+            };
             if r.implied {
-                println!("{head} | {:<12} {:>6} implied: abstains", types[r.row_type], r.n_rows);
+                println!(
+                    "{head} | {:<12} {:>6} implied: abstains",
+                    types[r.row_type], r.n_rows
+                );
                 continue;
             }
             println!(
                 "{head} | {:<12} {:>6} {:>9.0} {:>9.0} {:>5} {:>7.4} {:>7.4} {:>7.4} {:>7.4}",
-                types[r.row_type], r.n_rows, r.n_test_pairs, r.n_used_pairs, r.n_groups, r.rho,
-                r.delta, r.se, r.p_value
+                types[r.row_type],
+                r.n_rows,
+                r.n_test_pairs,
+                r.n_used_pairs,
+                r.n_groups,
+                r.rho,
+                r.delta,
+                r.se,
+                r.p_value
             );
         }
     }
@@ -666,7 +716,13 @@ fn main() {
         // In the order compare runs them: fast notions first
         let notions: Vec<NotionKind> = NotionKind::COMPARE_ORDER
             .into_iter()
-            .filter(|n| if only.is_empty() { !skip.contains(n) } else { only.contains(n) })
+            .filter(|n| {
+                if only.is_empty() {
+                    !skip.contains(n)
+                } else {
+                    only.contains(n)
+                }
+            })
             .collect();
         if *list_runs {
             let logs = if path.is_dir() {
@@ -682,7 +738,12 @@ fn main() {
                     exit_with(format!("could not load '{}': {e}", log.display()))
                 });
                 for (notion, ob_type) in runs(&locel, &notions) {
-                    println!("{}\t{}\t{}", log.display(), notion.name(), ob_type.unwrap_or(""));
+                    println!(
+                        "{}\t{}\t{}",
+                        log.display(),
+                        notion.name(),
+                        ob_type.unwrap_or("")
+                    );
                 }
             }
             return;
@@ -733,15 +794,22 @@ fn main() {
             }
             _ => {}
         }
-        let Some(row) = run(&locel, *notion, object_type.as_deref(), *variants, &stat.config())
-        else {
+        let Some(row) = run(
+            &locel,
+            *notion,
+            object_type.as_deref(),
+            *variants,
+            &stat.config(),
+        ) else {
             exit_with("the log has no object types");
         };
         print_header(*variants);
         print_row(&row);
         if let Some(csv) = csv {
             open_csv(csv)
-                .and_then(|mut file| writeln!(file, "{}", csv_row(&path.display().to_string(), &row)))
+                .and_then(|mut file| {
+                    writeln!(file, "{}", csv_row(&path.display().to_string(), &row))
+                })
                 .unwrap_or_else(|e| exit_with(format!("could not write the CSV file: {e}")));
         }
         return;
@@ -753,7 +821,9 @@ fn main() {
         None | Some(Notion::Cc) => extract_by_connected_components(&locel),
         Some(Notion::Leading { object_type }) => extract_by_leading_type(&locel, object_type),
         Some(Notion::Flattening { object_type }) => extract_by_flattening(&locel, object_type),
-        Some(Notion::Divergence { start_type: Some(t) }) => extract_by_divergence(&locel, t),
+        Some(Notion::Divergence {
+            start_type: Some(t),
+        }) => extract_by_divergence(&locel, t),
         Some(Notion::Divergence { start_type: None }) => {
             let Some((start_type, _, executions)) = extract_by_divergence_best(&locel) else {
                 eprintln!("error: the log has no object types");

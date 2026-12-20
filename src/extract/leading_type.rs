@@ -28,7 +28,10 @@ use crate::execution::ProcessExecution;
 ///
 /// The BFS stops after the first level by which every object type of the seed's connected
 /// component has been reached, since all farther objects are excluded.
-pub fn extract_by_leading_type(locel: &SlimLinkedOCEL, leading_type: &str) -> Vec<ProcessExecution> {
+pub fn extract_by_leading_type(
+    locel: &SlimLinkedOCEL,
+    leading_type: &str,
+) -> Vec<ProcessExecution> {
     let ix = |ob: ObjectIndex| ob.into_inner() as usize;
     let n_ob_types = locel.get_ob_types().count();
 
@@ -176,14 +179,8 @@ mod tests {
         let e1_idx = locel.get_ev_by_id("ev:1").unwrap();
         let e2_idx = locel.get_ev_by_id("ev:2").unwrap();
 
-        let exec_o1 = execs
-            .iter()
-            .find(|ex| ex.contains_object(o1_idx))
-            .unwrap();
-        let exec_o2 = execs
-            .iter()
-            .find(|ex| ex.contains_object(o2_idx))
-            .unwrap();
+        let exec_o1 = execs.iter().find(|ex| ex.contains_object(o1_idx)).unwrap();
+        let exec_o2 = execs.iter().find(|ex| ex.contains_object(o2_idx)).unwrap();
 
         // c1 is duplicated into both executions
         assert!(exec_o1.contains_object(c1_idx));
@@ -214,7 +211,12 @@ mod tests {
         let execs = extract_by_leading_type(&locel, "order");
         assert_eq!(execs.len(), 1);
         let mut objects: Vec<ObjectIndex> = [
-            "order:o1", "item:x1", "item:x2", "package:p1", "package:p2", "truck:t1",
+            "order:o1",
+            "item:x1",
+            "item:x2",
+            "package:p1",
+            "package:p2",
+            "truck:t1",
         ]
         .iter()
         .map(|id| locel.get_ob_by_id(id).unwrap())

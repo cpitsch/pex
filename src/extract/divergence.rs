@@ -214,7 +214,10 @@ pub(crate) fn best_by_quality(
     for ob_type in locel.get_ob_types() {
         let execs = extract(locel, ob_type);
         let q = quality(&execs, locel);
-        if best.as_ref().is_none_or(|(_, best_q, _)| q.total > best_q.total) {
+        if best
+            .as_ref()
+            .is_none_or(|(_, best_q, _)| q.total > best_q.total)
+        {
             best = Some((ob_type, q, execs));
         }
     }
@@ -297,7 +300,14 @@ pub fn quality(executions: &[ProcessExecution], locel: &SlimLinkedOCEL) -> Quali
         2.0 * correctness * simplicity / (correctness + simplicity)
     };
 
-    Quality { objects, events, e2o, correctness, simplicity, total }
+    Quality {
+        objects,
+        events,
+        e2o,
+        correctness,
+        simplicity,
+        total,
+    }
 }
 
 #[cfg(test)]
@@ -312,7 +322,10 @@ mod tests {
 
     fn assert_close(actual: f64, expected: f64, what: &str) {
         // Inclusive, so values like 0.375 match the paper's 0.38
-        assert!((actual - expected).abs() <= 0.005 + 1e-9, "{what}: {actual} != {expected}");
+        assert!(
+            (actual - expected).abs() <= 0.005 + 1e-9,
+            "{what}: {actual} != {expected}"
+        );
     }
 
     /// Assert that the execution containing `obs[0]` has exactly the objects `obs` and the events
@@ -326,7 +339,9 @@ mod tests {
         let first = locel.get_ob_by_id(obs[0]).unwrap();
         let exec = execs.iter().find(|ex| ex.contains_object(first)).unwrap();
         let expected = ProcessExecution::new(
-            obs.iter().map(|id| locel.get_ob_by_id(id).unwrap()).collect(),
+            obs.iter()
+                .map(|id| locel.get_ob_by_id(id).unwrap())
+                .collect(),
             evs.iter()
                 .map(|i| locel.get_ev_by_id(format!("ev:{i}")).unwrap())
                 .collect(),
@@ -371,7 +386,10 @@ mod tests {
         assert_eq!(execs.len(), 4);
 
         let cases = [
-            (vec!["application:a1", "system:s1", "employee:e1"], vec![1, 2, 4]),
+            (
+                vec!["application:a1", "system:s1", "employee:e1"],
+                vec![1, 2, 4],
+            ),
             (
                 vec![
                     "application:a2",
@@ -384,7 +402,10 @@ mod tests {
                 ],
                 vec![3, 6, 7, 9, 12],
             ),
-            (vec!["application:a3", "system:s1", "employee:e1"], vec![5, 8, 10]),
+            (
+                vec!["application:a3", "system:s1", "employee:e1"],
+                vec![5, 8, 10],
+            ),
             (
                 vec![
                     "application:a4",
@@ -422,8 +443,14 @@ mod tests {
 
         let ob = |id| locel.get_ob_by_id(id).unwrap();
         let ev = |i| locel.get_ev_by_id(format!("ev:{i}")).unwrap();
-        let exec_a1 = execs.iter().find(|ex| ex.contains_object(ob("a:a1"))).unwrap();
-        let exec_a2 = execs.iter().find(|ex| ex.contains_object(ob("a:a2"))).unwrap();
+        let exec_a1 = execs
+            .iter()
+            .find(|ex| ex.contains_object(ob("a:a1")))
+            .unwrap();
+        let exec_a2 = execs
+            .iter()
+            .find(|ex| ex.contains_object(ob("a:a2")))
+            .unwrap();
 
         assert_eq!(
             *exec_a1,
@@ -455,13 +482,31 @@ mod tests {
 
         let cases: [(&[&str], &[usize]); 8] = [
             (&["application:a1", "system:s1", "employee:e1"], &[1, 2, 4]),
-            (&["application:a2", "loan:l1", "system:s1", "employee:e1"], &[3, 6, 7]),
+            (
+                &["application:a2", "loan:l1", "system:s1", "employee:e1"],
+                &[3, 6, 7],
+            ),
             (&["application:a3", "system:s1", "employee:e1"], &[5, 8, 10]),
-            (&["application:a4", "loan:l2", "system:s1", "employee:e1"], &[11, 13, 14]),
-            (&["payment:p1", "loan:l1", "employee:e1", "employee:e2"], &[9]),
-            (&["payment:p2", "loan:l1", "employee:e1", "employee:e2"], &[12]),
-            (&["payment:p3", "loan:l2", "employee:e1", "employee:e3"], &[15]),
-            (&["payment:p4", "loan:l2", "employee:e1", "employee:e3"], &[16]),
+            (
+                &["application:a4", "loan:l2", "system:s1", "employee:e1"],
+                &[11, 13, 14],
+            ),
+            (
+                &["payment:p1", "loan:l1", "employee:e1", "employee:e2"],
+                &[9],
+            ),
+            (
+                &["payment:p2", "loan:l1", "employee:e1", "employee:e2"],
+                &[12],
+            ),
+            (
+                &["payment:p3", "loan:l2", "employee:e1", "employee:e3"],
+                &[15],
+            ),
+            (
+                &["payment:p4", "loan:l2", "employee:e1", "employee:e3"],
+                &[16],
+            ),
         ];
         for (obs, evs) in cases {
             assert_case(&locel, &execs, obs, evs);
@@ -509,8 +554,22 @@ mod tests {
                 extract_by_flattening(&locel, notion)
             };
             let q = quality(&execs, &locel);
-            let actual = [q.objects, q.events, q.e2o, q.correctness, q.simplicity, q.total];
-            let names = ["objects", "events", "e2o", "correctness", "simplicity", "total"];
+            let actual = [
+                q.objects,
+                q.events,
+                q.e2o,
+                q.correctness,
+                q.simplicity,
+                q.total,
+            ];
+            let names = [
+                "objects",
+                "events",
+                "e2o",
+                "correctness",
+                "simplicity",
+                "total",
+            ];
             for i in 0..6 {
                 assert_close(actual[i], expected[i], &format!("{notion} {}", names[i]));
             }

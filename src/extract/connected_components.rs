@@ -201,14 +201,8 @@ mod tests {
         let m3 = locel.get_ob_by_id("Type2:m3").unwrap();
         let m4 = locel.get_ob_by_id("Type2:m4").unwrap();
 
-        let pe_left = executions
-            .iter()
-            .find(|pe| pe.contains_object(o1))
-            .unwrap();
-        let pe_right = executions
-            .iter()
-            .find(|pe| pe.contains_object(o2))
-            .unwrap();
+        let pe_left = executions.iter().find(|pe| pe.contains_object(o1)).unwrap();
+        let pe_right = executions.iter().find(|pe| pe.contains_object(o2)).unwrap();
 
         // Left component: {o1, m1, m2} with 6 events (e1–e6)
         assert_eq!(pe_left.objects().len(), 3);

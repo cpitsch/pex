@@ -98,7 +98,8 @@ impl GraphBuilder {
                 ob.get_e2o_rev(locel)
                     .filter_map(|&ev| Some((ev, self.node_of_ev[ev.into_inner() as usize]?))),
             );
-            self.ob_evs.sort_by_key(|&(ev, _)| (locel.get_ev_time(ev), ev));
+            self.ob_evs
+                .sort_by_key(|&(ev, _)| (locel.get_ev_time(ev), ev));
             for pair in self.ob_evs.windows(2) {
                 self.edges.push((pair[0].1, pair[1].1, ob_type));
             }
@@ -199,7 +200,11 @@ mod tests {
         let execs = extract_by_connected_components(&locel);
         assert_eq!(execs.len(), 2);
         let variants = compute_variants(&execs, &locel);
-        assert_eq!(variants.len(), 1, "both executions should map to the same variant");
+        assert_eq!(
+            variants.len(),
+            1,
+            "both executions should map to the same variant"
+        );
         assert_eq!(variants[0].executions.len(), 2);
     }
 
@@ -216,7 +221,11 @@ mod tests {
         let execs = extract_by_connected_components(&locel);
         assert_eq!(execs.len(), 2);
         let variants = compute_variants(&execs, &locel);
-        assert_eq!(variants.len(), 2, "different activities → different variants");
+        assert_eq!(
+            variants.len(),
+            2,
+            "different activities → different variants"
+        );
     }
 
     #[test]
@@ -299,7 +308,10 @@ mod tests {
         let execs = extract_by_connected_components(&locel);
         let g = GraphBuilder::new(&locel).build(&execs[0], &locel);
         assert_eq!(g.node_count(), 2);
-        assert!(g.node_weights().all(|label| label.ob_type_counts == vec![1]));
+        assert!(
+            g.node_weights()
+                .all(|label| label.ob_type_counts == vec![1])
+        );
         assert_eq!(g.edge_count(), 1);
         assert!(g.edge_weights().all(|label| *label == vec![1]));
     }
@@ -350,6 +362,10 @@ mod tests {
         // Left:  one event touches Type1 + 2×Type2 (e3); two events touch Type1 alone (e4, e6)
         // Right: two events touch Type1 + 2×Type2 (e7, e12); one event touches Type1 alone (e8)
         let variants = compute_variants(&executions, &locel);
-        assert_eq!(variants.len(), 2, "the two executions are structurally distinct variants");
+        assert_eq!(
+            variants.len(),
+            2,
+            "the two executions are structurally distinct variants"
+        );
     }
 }

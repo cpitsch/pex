@@ -66,10 +66,7 @@ mod tests {
         .into();
         let obs: Vec<ObjectIndex> = locel.get_all_obs().collect();
         let evs: Vec<EventIndex> = locel.get_all_evs().collect();
-        let pe = ProcessExecution::new(
-            vec![obs[2], obs[0], obs[2]],
-            vec![evs[1], evs[0], evs[1]],
-        );
+        let pe = ProcessExecution::new(vec![obs[2], obs[0], obs[2]], vec![evs[1], evs[0], evs[1]]);
         assert_eq!(pe.objects(), [obs[0], obs[2]]);
         assert_eq!(pe.events(), [evs[0], evs[1]]);
         assert!(pe.contains_object(obs[2]));

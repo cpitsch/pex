@@ -46,8 +46,11 @@ fn main() {
         }
     }
     let linked = |o: ObjectIndex, t: &str| -> Vec<ObjectIndex> {
-        let mut v: Vec<ObjectIndex> =
-            o2o[o.into_inner() as usize].iter().copied().filter(|&x| ty(x) == t).collect();
+        let mut v: Vec<ObjectIndex> = o2o[o.into_inner() as usize]
+            .iter()
+            .copied()
+            .filter(|&x| ty(x) == t)
+            .collect();
         v.sort_unstable();
         v.dedup();
         v
@@ -80,14 +83,19 @@ fn main() {
             items.iter().flat_map(|&i| linked(i, "packages")).collect();
         packages.sort_unstable();
         packages.dedup();
-        let packages: Vec<String> = packages.iter().map(|p| p.into_inner().to_string()).collect();
+        let packages: Vec<String> = packages
+            .iter()
+            .map(|p| p.into_inner().to_string())
+            .collect();
 
         // Events of the order and its items
         let mut evs = HashSet::new();
         for &o in std::iter::once(&order).chain(&items) {
             evs.extend(o.get_e2o_rev(&locel).copied());
         }
-        let failed = evs.iter().any(|&e| acts[e.get_ev(&locel).event_type] == "failed delivery");
+        let failed = evs
+            .iter()
+            .any(|&e| acts[e.get_ev(&locel).event_type] == "failed delivery");
 
         let mut one = |of: &[Vec<usize>]| {
             let v = &of[order.into_inner() as usize];

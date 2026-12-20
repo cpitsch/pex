@@ -1,8 +1,8 @@
 pub mod connected_components;
-pub mod stat_founded;
 pub mod divergence;
 pub mod flattening;
 pub mod leading_type;
+pub mod stat_founded;
 
 pub use connected_components::extract_by_connected_components;
 pub use divergence::{
