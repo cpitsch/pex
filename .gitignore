@@ -3,3 +3,10 @@
 *.pdf
 
 /benches/data
+
+# Results
+*.csv
+
+# OCEL
+*.json.gz
+*.xml.gz
